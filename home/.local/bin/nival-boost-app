@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Nival Boost: the window for nival-boost."""
-import glob, json, os, runpy, shutil, subprocess, threading, time
+import glob, hashlib, json, os, runpy, shutil, subprocess, threading, time
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -87,6 +87,86 @@ def ignore_wheel(widget, _event):
     return False          # pass it on, so the page still scrolls
 
 
+def benchmark(seconds, stop):
+    """How much work all processor threads get through, in MB hashed per second."""
+    block, done, end = os.urandom(1 << 20), [], time.monotonic() + seconds
+
+    def work():
+        n = 0
+        while time.monotonic() < end and not stop.is_set():
+            hashlib.sha256(block).digest()          # releases the lock, so threads really run side by side
+            n += 1
+        done.append(n)
+    start = time.monotonic()
+    workers = [threading.Thread(target=work) for _ in range(os.cpu_count() or 1)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    return sum(done) / (time.monotonic() - start)
+
+
+def best_of(results):
+    """The lowest power limit that still gives 95% of the best speed. results: [(watts, speed, temp)]."""
+    top = max(r[1] for r in results)
+    return min((r for r in results if r[1] >= top * 0.95), key=lambda r: r[0])
+
+
+class AutoTune:
+    """Tries several power limits, measures each, keeps the most efficient one."""
+
+    def __init__(self, knobs, limit, say, stop, run=None, bench=benchmark, warm=8, measure=12):
+        self.knobs, self.limit, self.say, self.stop = knobs, limit, say, stop
+        self.run, self.bench, self.warm, self.measure = run or helper, bench, warm, measure
+
+    def set(self, key, value):
+        code, _o, error = self.run("set", key, str(value))
+        if code:
+            raise RuntimeError(error or "the helper failed")
+
+    def status(self):
+        code, out, error = self.run("status")
+        if code:
+            raise RuntimeError(error or "the helper did not answer")
+        return json.loads(out)
+
+    def steps(self):
+        k = self.knobs["pl1"]
+        low, high, n = max(k["min"], k["stock"] * 3 // 4), k["max"], 5
+        return sorted({low + (high - low) * i // (n - 1) for i in range(n)} | {k["stock"]})
+
+    def limits(self, watts, burst):
+        k = self.knobs["pl2"]
+        self.set("pl2", max(k["min"], min(k["max"], burst)))
+        self.set("pl1", watts)
+
+    def go(self):
+        results = []
+        self.run("preset", "normal")
+        try:
+            steps = self.steps()
+            for n, watts in enumerate(steps):
+                self.say("Step %d of %d: trying %d W…" % (n + 1, len(steps), watts))
+                self.limits(watts, watts)
+                self.bench(self.warm, self.stop)
+                speed = self.bench(self.measure, self.stop)
+                s = self.status()
+                if self.stop.is_set():
+                    raise RuntimeError("cancelled")
+                if s["message"]:
+                    raise RuntimeError(s["message"])
+                results.append((watts, speed, s["temp"]))
+                if s["temp"] is None or s["temp"] >= self.limit - 3:
+                    break                   # going higher would only hit the heat limit
+            best = best_of(results)
+            self.run("preset", "normal")
+            self.limits(best[0], max(best[0], self.knobs["pl2"]["stock"]))
+            return results, best
+        except Exception:
+            self.run("preset", "normal")        # never leave a half-finished experiment switched on
+            raise
+
+
 class Boost(Gtk.Window):
     def __init__(self):
         super().__init__(title="Nival Boost")
@@ -145,6 +225,15 @@ class Boost(Gtk.Window):
         self.gpunote = self.label(self.pages["gpu"], "")
         self.label(self.pages["cpu"], "Power limits and speed preference come from this PC's own firmware. "
                                       "Clock multipliers and voltages are never touched.")
+        self.head(self.pages["cpu"], "Auto-tune")
+        self.label(self.pages["cpu"], "Runs the processor hard for about two minutes at several power limits and keeps "
+                                      "the lowest one that is nearly as fast as the best. Voltage is not changed. "
+                                      "Charger in; close games first.")
+        self.tune_button = Gtk.Button(label="Start auto-tune")
+        self.tune_button.connect("clicked", self.auto_tune)
+        self.pages["cpu"].pack_start(self.tune_button, False, False, 0)
+        self.tune_text = self.label(self.pages["cpu"], "")
+        self.tuning = None
         test = Gtk.Button(label="Test this drive's speed")
         test.connect("clicked", self.run_test)
         self.pages["usb"].pack_start(test, False, False, 0)
@@ -322,6 +411,34 @@ class Boost(Gtk.Window):
             if nvidia else "Intel graphics: the core clock can be held higher but not past its top speed. It has no memory of its own; "
             "it shares the RAM. AMD cards get core clock, memory clock and power sliders when overdrive is enabled "
             "(kernel option amdgpu.ppfeaturemask=0xffffffff). Too high a clock can freeze the screen: restart to reset.")
+
+    def auto_tune(self, button):
+        if self.tuning:                       # second press cancels
+            self.tuning.set()
+            button.set_label("Stopping…")
+            return
+        if not self.data or "pl1" not in self.data["knobs"] or "pl2" not in self.data["knobs"]:
+            self.tune_text.set_text("This processor has no adjustable power limit (or Boost is not installed).")
+            return
+        if not self.data["charger"]:
+            self.tune_text.set_text("Plug in the charger first.")
+            return
+        if not self.agree():
+            return
+        stop = self.tuning = threading.Event()
+        button.set_label("Cancel")
+        say = lambda text: GLib.idle_add(self.tune_text.set_text, text)
+        tune = AutoTune(self.data["knobs"], self.data["limit"], say, stop)
+
+        def work():
+            try:
+                results, best = tune.go()
+                rows = ["%s %d W:  %d MB/s,  %s °C" % ("→" if r == best else "   ", *r) for r in results]
+                say("\n".join(rows) + "\n\nSet to %d W. It resets on restart." % best[0])
+            except Exception as error:
+                say("Auto-tune stopped: %s. Everything is back to normal." % error)
+            GLib.idle_add(lambda: (setattr(self, "tuning", None), button.set_label("Start auto-tune"), self.refresh()) and False)
+        threading.Thread(target=work, daemon=True).start()
 
     def run_test(self, button):
         button.set_sensitive(False)
