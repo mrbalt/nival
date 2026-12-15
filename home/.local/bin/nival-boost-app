@@ -82,6 +82,11 @@ def speed_test():
             os.unlink(path)
 
 
+def ignore_wheel(widget, _event):
+    widget.stop_emission_by_name("scroll-event")
+    return False          # pass it on, so the page still scrolls
+
+
 class Boost(Gtk.Window):
     def __init__(self):
         super().__init__(title="Nival Boost")
@@ -231,6 +236,7 @@ class Boost(Gtk.Window):
             scale.set_draw_value(False)
             scale.add_mark(k["stock"], Gtk.PositionType.BOTTOM, "normal")
             scale.connect("value-changed", self.moved, key)
+            scale.connect("scroll-event", ignore_wheel)          # the wheel scrolls the page, never a slider
             box.pack_start(scale, False, False, 0)
             self.scales[key] = (scale, now, k)
         for group, box in self.sliders.items():
