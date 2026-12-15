@@ -25,6 +25,18 @@ The ISO also starts a live session, so you can try it first.
 
 No frame-rate gain has been benchmarked against other systems.
 
+## Speed and memory
+
+- **Automatic tuning at boot:** picks settings for weak or capable PCs (memory compression, huge pages, drive scheduler).
+- **Slow drives:** when the system sits on a USB stick or SD card, it writes less often, reads further ahead and keeps
+  the browser cache in RAM.
+- **Faster app launches:** learns which apps you use and loads them into spare RAM after login.
+- **mimalloc:** a faster memory allocator for programs, in place of musl's own. Can be turned off in Settings.
+- **Kernel:** BORE and LAVD schedulers, full preemption.
+- **Network:** BBR congestion control and TCP Fast Open.
+
+These are settings chosen for responsiveness. They have not been benchmarked one by one.
+
 ## Nival Boost
 
 An optional app, off until you turn it on.
@@ -44,7 +56,7 @@ Expect lower frame rates, especially on GTX 10-series and older. Not tested on N
 
 **Use at your own risk.** More power means more heat and wear. It needs the charger or at least 30% battery, switches the CPU
 and graphics boost off near the chip's heat limit or below 30% battery, and resets on restart. No safeguard
-covers every PC. Tested so far only on a simulated system, not yet on real hardware.
+covers every PC. Tried on one Intel laptop; other hardware is covered only by simulated tests.
 
 ## Layout
 
