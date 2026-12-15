@@ -2,7 +2,7 @@
 """Nival Boost, root helper:  nival-boost status | preset quiet|normal|gaming|max | set NAME NUMBER | off
 
 Safety: never touches voltages or clock multipliers. CPU limits are worked out from each PC's own
-firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger, watches
+firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger or at least 30% battery, watches
 the temperature and puts everything back near the chip's critical point (85-95 C). Nothing survives a restart.
 """
 import glob, json, os, signal, subprocess, sys, time
@@ -92,6 +92,15 @@ def on_charger():
     if mains:
         return "1" in mains
     return not any(read(s + "/type") == "Battery" for s in supplies)       # a desktop
+
+
+def power_ok():
+    """On the charger, or a battery with at least 30% left."""
+    if on_charger():
+        return True
+    levels = [read(p) for p in glob.glob(SYS + "/class/power_supply/*/capacity")
+              if read(os.path.dirname(p) + "/type") == "Battery" and read(os.path.dirname(p) + "/scope") != "Device"]
+    return bool(levels) and all(v and v.isdigit() and int(v) >= 30 for v in levels)
 
 
 def limits():
@@ -301,8 +310,8 @@ def danger():
         return "this PC gives no CPU temperature, so boosting is not safe"
     if heat >= too_hot():
         return "the CPU reached %d C" % heat
-    if not on_charger():
-        return "running on battery"
+    if not power_ok():
+        return "the battery is below 30%: plug in the charger"
     return ""
 
 
@@ -409,7 +418,7 @@ def report(state):
     found = knobs(state)
     return {"knobs": {k: {x: v[x] for x in v if x not in ("files", "raises")} for k, v in found.items()},
             "preset": state["preset"], "message": state["message"], "temp": temperature(), "limit": too_hot(),
-            "charger": on_charger(), "info": information()}
+            "charger": on_charger(), "power_ok": power_ok(), "info": information()}
 
 
 def main(args):

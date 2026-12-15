@@ -18,9 +18,9 @@ button.choice.on, button.tabb.on { background-color: rgba(255,255,255,0.28); }
 """
 WARNING = """Boosting makes your PC use more power and run hotter.
 
-• Use it only with the charger in and the vents clear, never on a bed or blanket.
+• Keep the vents clear, never on a bed or blanket. Boosting drains the battery much faster.
 • Heat and power wear the battery, fan and chips faster. You use this at your own risk.
-• Nival drops every boost when the chip nears its heat limit or on battery, and everything resets on restart.
+• Nival drops every boost when the chip nears its heat limit or the battery drops below 30%, and everything resets on restart.
 • No safeguard can cover every PC. If it smells hot, freezes or shuts off, stop using it."""
 PRESETS = (("quiet", "Quiet", "Less power and heat, longer battery"), ("normal", "Normal", "How the PC came"),
            ("gaming", "Gaming", "More sustained power, faster graphics floor"), ("max", "Max", "Everything this PC allows"))
@@ -193,7 +193,7 @@ class Boost(Gtk.Window):
             b.connect("clicked", lambda _b, k=key: self.change("preset", k))
             row.pack_start(b, True, True, 0)
             self.presets[key] = b
-        note = self.label(outer, "Use the charger. More speed means more heat. Resets on restart.")
+        note = self.label(outer, "More speed means more heat and battery drain. Resets on restart.")
         note.get_style_context().add_class("warn")
 
         tabs = Gtk.Box(spacing=4)
@@ -228,7 +228,7 @@ class Boost(Gtk.Window):
         self.head(self.pages["cpu"], "Auto-tune")
         self.label(self.pages["cpu"], "Runs the processor hard for about two minutes at several power limits and keeps "
                                       "the lowest one that is nearly as fast as the best. Voltage is not changed. "
-                                      "Charger in; close games first.")
+                                      "Close games first; a charger is best.")
         self.tune_button = Gtk.Button(label="Start auto-tune")
         self.tune_button.connect("clicked", self.auto_tune)
         self.pages["cpu"].pack_start(self.tune_button, False, False, 0)
@@ -420,8 +420,8 @@ class Boost(Gtk.Window):
         if not self.data or "pl1" not in self.data["knobs"] or "pl2" not in self.data["knobs"]:
             self.tune_text.set_text("This processor has no adjustable power limit (or Boost is not installed).")
             return
-        if not self.data["charger"]:
-            self.tune_text.set_text("Plug in the charger first.")
+        if not self.data.get("power_ok", self.data["charger"]):
+            self.tune_text.set_text("Battery is below 30%. Plug in the charger first.")
             return
         if not self.agree():
             return

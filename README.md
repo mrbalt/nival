@@ -39,8 +39,8 @@ An optional app, off until you turn it on.
 **NVIDIA cards** use the open driver (nouveau and NVK), not NVIDIA's own, which does not run on musl.
 Expect lower frame rates, especially on GTX 10-series and older. Not tested on NVIDIA hardware.
 
-**Use at your own risk.** More power means more heat and wear. It needs the charger, switches the CPU
-and graphics boost off near the chip's heat limit or on battery, and resets on restart. No safeguard
+**Use at your own risk.** More power means more heat and wear. It needs the charger or at least 30% battery, switches the CPU
+and graphics boost off near the chip's heat limit or below 30% battery, and resets on restart. No safeguard
 covers every PC. Tested so far only on a simulated system, not yet on real hardware.
 
 ## Layout
