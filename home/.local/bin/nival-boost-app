@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Nival Boost: the window for nival-boost."""
-import json, os, runpy, subprocess, threading, time
+import glob, json, os, runpy, shutil, subprocess, threading, time
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -9,22 +9,51 @@ from gi.repository import Gdk, GLib, Gtk
 HOME = os.path.expanduser("~")
 GLASS = runpy.run_path(HOME + "/.local/lib/nival-glass/glass_ui.py", run_name="glass")
 HELPER = "/usr/local/bin/nival-boost"
+INSTALL = "doas sh ~/nival-fixes/boost/install.sh"
 CSS = """
 .head { font-weight: bold; font-size: 15px; }
 .warn { color: #ffcc66; }
-button.choice:checked { background-color: rgba(255,255,255,0.28); }
+.big { font-size: 22px; font-weight: bold; }
+button.choice.on, button.tabb.on { background-color: rgba(255,255,255,0.28); }
 """
 WARNING = """Boosting makes your PC use more power and run hotter.
 
 • Use it only with the charger in and the vents clear, never on a bed or blanket.
 • Heat and power wear the battery, fan and chips faster. You use this at your own risk.
-• Nival switches the CPU and GPU boost off when the chip gets close to its heat limit or on battery, and everything resets on restart.
+• Nival drops every boost when the chip nears its heat limit or on battery, and everything resets on restart.
 • No safeguard can cover every PC. If it smells hot, freezes or shuts off, stop using it."""
+PRESETS = (("quiet", "Quiet", "Less power and heat, longer battery"), ("normal", "Normal", "How the PC came"),
+           ("gaming", "Gaming", "More sustained power, faster graphics floor"), ("max", "Max", "Everything this PC allows"))
 
 
 def helper(*args):
-    r = subprocess.run(["doas", HELPER, *args], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["doas", "-n", HELPER, *args], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", str(error)
     return r.returncode, r.stdout, r.stderr.strip()
+
+
+def software():
+    """(name, installed, what it is for) for the things that matter for games."""
+    flat = set()
+    if shutil.which("flatpak"):
+        flat = set(subprocess.run(["flatpak", "list", "--app", "--columns=application"],
+                                  capture_output=True, text=True).stdout.split())
+    drivers = " ".join(os.path.basename(p) for p in glob.glob("/usr/share/vulkan/icd.d/*.json"))
+    has = lambda cmd, app="": bool(shutil.which(cmd)) or app in flat
+    return [("Steam", has("steam", "com.valvesoftware.Steam"), "PC games"),
+            ("Sober", "org.vinegarhq.Sober" in flat, "Roblox"),
+            ("Heroic", has("heroic", "com.heroicgameslauncher.hgl"), "Epic and GOG games"),
+            ("Lutris", has("lutris", "net.lutris.Lutris"), "Other games"),
+            ("Prism Launcher", "org.prismlauncher.PrismLauncher" in flat, "Minecraft"),
+            ("Wine", has("wine", "org.winehq.Wine"), "Windows programs"),
+            ("GameMode", has("gamemoderun"), "Full CPU speed while a game runs"),
+            ("MangoHud", has("mangohud"), "FPS and temperatures on screen"),
+            ("Gamescope", has("gamescope"), "Upscaling and frame limits"),
+            ("Vulkan for Intel", "intel_icd" in drivers, "Graphics driver"),
+            ("Vulkan for AMD", "radeon_icd" in drivers, "Graphics driver"),
+            ("Vulkan for NVIDIA (open NVK)", "nouveau_icd" in drivers, "Graphics driver")]
 
 
 def speed_test():
@@ -56,54 +85,83 @@ def speed_test():
 class Boost(Gtk.Window):
     def __init__(self):
         super().__init__(title="Nival Boost")
-        self.set_default_size(520, -1)
+        self.set_default_size(580, 640)
         self.set_position(Gtk.WindowPosition.CENTER)
         visual = self.get_screen().get_rgba_visual()
         if visual:
             self.set_visual(visual)
         self.set_app_paintable(True)
         self.connect("draw", GLASS["paint_glass"])
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=22)
-        self.add(box)
-        self.busy, self.agreed = False, os.path.exists(HOME + "/.config/modern/boost-agreed")
-        self.status = self.label(box, "")
-        note = self.label(box, "Use the charger. More speed means more heat. Resets on restart.")
+        self.agreed = os.path.exists(HOME + "/.config/modern/boost-agreed")
+        self.scales, self.pending, self.loading, self.reading, self.hold, self.data = {}, {}, False, False, 0, None
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=18)
+        self.add(outer)
+        self.status = self.label(outer, "Reading your PC…")
+        row = Gtk.Box(spacing=6)
+        outer.pack_start(row, False, False, 0)
+        self.presets = {}
+        for key, text, tip in PRESETS:
+            b = Gtk.Button(label=text)
+            b.get_style_context().add_class("choice")
+            b.set_tooltip_text(tip)
+            b.connect("clicked", lambda _b, k=key: self.change("preset", k))
+            row.pack_start(b, True, True, 0)
+            self.presets[key] = b
+        note = self.label(outer, "Use the charger. More speed means more heat. Resets on restart.")
         note.get_style_context().add_class("warn")
 
-        self.head(box, "Processor")
-        self.label(box, "Lets the CPU run harder for longer, as far as this PC allows. Clock speeds are not overclocked.")
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        self.cpu = {}
-        first = None
-        for key, text in (("off", "Normal"), ("balanced", "Boost"), ("max", "Max")):
-            b = Gtk.RadioButton.new_with_label_from_widget(first, text)
-            first = first or b
-            b.set_mode(False)
-            b.get_style_context().add_class("choice")
-            b.connect("toggled", lambda w, k=key: w.get_active() and self.change("cpu", k))
-            row.pack_start(b, True, True, 0)
-            self.cpu[key] = b
+        tabs = Gtk.Box(spacing=4)
+        outer.pack_start(tabs, False, False, 0)
+        self.stack = Gtk.Stack()
+        self.tabs, self.pages = {}, {}
+        for key, title in (("info", "Info"), ("cpu", "CPU"), ("gpu", "Graphics"), ("usb", "Drives & RAM"), ("soft", "Software")):
+            b = Gtk.Button(label=title)
+            b.get_style_context().add_class("tabb")
+            b.connect("clicked", lambda _b, k=key: self.show_page(k))
+            tabs.pack_start(b, True, True, 0)
+            self.tabs[key] = b
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=4)
+            scroll.add(page)
+            self.stack.add_named(scroll, key)
+            self.pages[key] = page
+        outer.pack_start(self.stack, True, True, 0)
+        off = Gtk.Button(label="Put everything back to normal")
+        off.connect("clicked", lambda _b: self.change("off"))
+        outer.pack_end(off, False, False, 0)
 
-        self.head(box, "Graphics")
-        self.gpu = self.switch(box, "Keep the graphics chip at its top speed (not above it)", "gpu")
-        self.head(box, "USB drives")
-        self.usb = self.switch(box, "Bigger read-ahead and write cache. Always eject before unplugging.", "usb")
+        self.info = Gtk.Grid(column_spacing=16, row_spacing=8)
+        self.pages["info"].pack_start(self.info, False, False, 0)
+        self.sliders = {}
+        for group in ("cpu", "gpu", "usb"):
+            self.sliders[group] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.pages[group].pack_start(self.sliders[group], False, False, 0)
+        self.gpunote = self.label(self.pages["gpu"], "")
+        self.label(self.pages["cpu"], "Power limits and speed preference come from this PC's own firmware. "
+                                      "Clock multipliers and voltages are never touched.")
         test = Gtk.Button(label="Test this drive's speed")
         test.connect("clicked", self.run_test)
-        box.pack_start(test, False, False, 0)
-
-        self.head(box, "Memory (XMP)")
-        self.label(box, "XMP/EXPO can only be turned on in the BIOS: restart, press Del or F2, find XMP or EXPO, save. "
-                        "Many laptops have no such option. If the PC stops starting, reset the BIOS to defaults.")
-        off = Gtk.Button(label="Put everything back to normal")
-        off.connect("clicked", lambda _b: self.change("all", None))
-        box.pack_start(off, False, False, 6)
+        self.pages["usb"].pack_start(test, False, False, 0)
+        self.label(self.pages["usb"], "A bigger write cache copies sooner but holds more in memory: always eject.")
+        self.head(self.pages["usb"], "Memory (XMP/EXPO)")
+        self.label(self.pages["usb"], "Only the BIOS can change memory speed: restart, press Del or F2, find XMP or EXPO, "
+                                      "save. Many laptops have no such option. If the PC stops starting, reset the BIOS.")
+        self.soft = Gtk.Grid(column_spacing=16, row_spacing=8)
+        self.pages["soft"].pack_start(self.soft, False, False, 0)
+        threading.Thread(target=lambda: GLib.idle_add(self.fill_software, software()), daemon=True).start()
+        self.show_page("info")
         self.refresh()
         GLib.timeout_add_seconds(3, self.refresh)
 
+    def show_page(self, key):
+        self.stack.set_visible_child_name(key)
+        for k, b in self.tabs.items():
+            c = b.get_style_context()
+            c.add_class("on") if k == key else c.remove_class("on")
+
     def label(self, box, text):
-        w = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=58)
+        w = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=60)
         box.pack_start(w, False, False, 0)
         return w
 
@@ -112,14 +170,20 @@ class Boost(Gtk.Window):
         w.get_style_context().add_class("head")
         w.set_margin_top(10)
 
-    def switch(self, box, text, name):
-        row = Gtk.Box(spacing=12)
-        row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=48), True, True, 0)
-        s = Gtk.Switch(valign=Gtk.Align.CENTER)
-        s.connect("notify::active", lambda w, _p: self.change(name, "on" if w.get_active() else "off"))
-        row.pack_end(s, False, False, 0)
-        box.pack_start(row, False, False, 0)
-        return s
+    def grid_rows(self, grid, rows):
+        for child in grid.get_children():
+            child.destroy()
+        for i, (name, value) in enumerate(rows):
+            key = Gtk.Label(label=name, xalign=0, yalign=0)
+            key.get_style_context().add_class("head")
+            grid.attach(key, 0, i, 1, 1)
+            grid.attach(Gtk.Label(label=value, xalign=0, wrap=True, max_width_chars=42, selectable=True), 1, i, 1, 1)
+        grid.show_all()
+
+    def fill_software(self, found):
+        self.grid_rows(self.soft, [(name, ("✓ installed  •  " if there else "✗ not installed  •  ") + what)
+                                   for name, there, what in found])
+        return False
 
     def agree(self):
         if self.agreed:
@@ -134,39 +198,122 @@ class Boost(Gtk.Window):
             open(HOME + "/.config/modern/boost-agreed", "w").close()
         return self.agreed
 
-    def change(self, what, value):
-        if self.busy:
-            return
-        if value not in (None, "off") and not self.agree():
+    def change(self, *args):
+        lowering = args in (("off",), ("preset", "normal"), ("preset", "quiet"))
+        if not lowering and not self.agree():
             self.refresh()
             return
-        code, _out, error = helper("off") if what == "all" else helper(what, value)
-        self.refresh()
+        code, _out, error = helper(*args)
         if code:
             self.status.set_text("Not changed: " + (error or "the helper failed"))
             self.hold = time.monotonic() + 6
+        self.refresh()
 
+    # ------------------------------------------------ sliders
+    def text_for(self, k, value):
+        return k["names"][value] if k["names"] else "%d %s" % (value, k["unit"])
+
+    def build_sliders(self, knobs):
+        for box in self.sliders.values():
+            for child in box.get_children():
+                child.destroy()
+        self.scales = {}
+        for key, k in knobs.items():
+            box = self.sliders[k["group"]]
+            top = Gtk.Box()
+            title = Gtk.Label(label=k["label"], xalign=0)
+            title.get_style_context().add_class("head")
+            top.pack_start(title, True, True, 0)
+            now = Gtk.Label()
+            top.pack_end(now, False, False, 0)
+            box.pack_start(top, False, False, 0)
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, k["min"], k["max"], 1)
+            scale.set_draw_value(False)
+            scale.add_mark(k["stock"], Gtk.PositionType.BOTTOM, "normal")
+            scale.connect("value-changed", self.moved, key)
+            box.pack_start(scale, False, False, 0)
+            self.scales[key] = (scale, now, k)
+        for group, box in self.sliders.items():
+            if not box.get_children():
+                self.label(box, {"usb": "No USB drive plugged in.", "gpu": "No adjustable graphics chip found.",
+                                 "cpu": "Nothing adjustable on this processor."}[group])
+            box.show_all()
+
+    def moved(self, scale, key):
+        _s, now, k = self.scales[key]
+        now.set_text(self.text_for(k, int(round(scale.get_value()))))
+        if self.loading:
+            return
+        if key in self.pending:
+            GLib.source_remove(self.pending[key])
+        self.pending[key] = GLib.timeout_add(700, self.commit, key)
+
+    def commit(self, key):
+        del self.pending[key]
+        self.change("set", key, str(int(round(self.scales[key][0].get_value()))))
+        return False
+
+    # ------------------------------------------------ reading the PC
     def refresh(self):
-        code, out, error = helper("status")
-        self.busy = True
+        if not self.reading:
+            self.reading = True
+            threading.Thread(target=lambda: GLib.idle_add(self.show_status, helper("status")), daemon=True).start()
+        return True
+
+    def show_status(self, result):
+        self.reading = False
+        code, out, error = result
         try:
             s = json.loads(out)
-            self.cpu[s["cpu"]].set_active(True)
-            self.gpu.set_active(s["gpu"])
-            self.usb.set_active(s["usb"])
-            for b in self.cpu.values():
-                b.set_sensitive(s["cpu_ok"])
-            self.gpu.set_sensitive(s["gpu_ok"])
-            if time.monotonic() > getattr(self, "hold", 0):
-                parts = ["CPU %d °C" % s["temp"] if s["temp"] is not None else "No temperature sensor",
-                         "charger in" if s["charger"] else "on battery"]
-                if s["watts"]:
-                    parts.append("power limit %g W (burst %g W)" % tuple(s["watts"]))
-                self.status.set_text(s["message"] or "  •  ".join(parts))
-        except (ValueError, KeyError):
-            self.status.set_text("Boost is not set up: " + (error or "no answer from the helper"))
-        self.busy = False
-        return True
+        except ValueError:
+            missing = not os.path.exists(HELPER)
+            self.status.set_text("Not set up yet. In a terminal run:  " + INSTALL if missing else
+                                 "The helper did not answer: " + error)
+            self.status.set_selectable(True)
+            for w in list(self.presets.values()):
+                w.set_sensitive(False)
+            return False
+        self.data = s
+        for w in self.presets.values():
+            w.set_sensitive(True)
+        for key, b in self.presets.items():
+            c = b.get_style_context()
+            c.add_class("on") if key == s["preset"] else c.remove_class("on")
+        shape = {k: (v["min"], v["max"], v["stock"]) for k, v in s["knobs"].items()}
+        self.loading = True
+        if shape != getattr(self, "shape", None):
+            self.shape = shape
+            self.build_sliders(s["knobs"])
+        for key, (scale, now, k) in self.scales.items():
+            if key not in self.pending:
+                scale.set_value(s["knobs"][key]["value"])
+                now.set_text(self.text_for(k, s["knobs"][key]["value"]))
+        self.loading = False
+        if time.monotonic() > self.hold:
+            temp = "CPU %d °C (boost stops at %d)" % (s["temp"], s["limit"]) if s["temp"] is not None else "No temperature sensor"
+            self.status.set_text(s["message"] or temp + "  •  " + ("charger in" if s["charger"] else "on battery"))
+        self.show_info(s["info"])
+        return False
+
+    def show_info(self, i):
+        rows = [("Processor", "%s (%d threads)" % (i["cpu"], i["threads"]))]
+        if i["mhz"]:
+            rows.append(("CPU speed now", "%d MHz" % i["mhz"]))
+        if i["watts"] is not None:
+            rows.append(("CPU power now", "%g W" % i["watts"]))
+        for n, g in enumerate(i["gpus"]):
+            extra = "  •  %d MHz" % g["mhz"] if g["mhz"] else ""
+            extra += "  •  %d °C" % g["temp"] if g["temp"] else ""
+            rows.append(("Graphics %d" % (n + 1) if n else "Graphics", "%s\ndriver: %s%s" % (g["name"], g["driver"], extra)))
+        rows.append(("Memory", "%g GB, %g GB free%s" % (*i["ram"], "  •  " + i["ramspeed"] if i["ramspeed"] else "")))
+        rows.append(("Fans", ", ".join("%d rpm" % f for f in i["fans"]) if i["fans"] else "not reported by this PC"))
+        if i["battery"] is not None:
+            rows.append(("Battery", "%d%%" % i["battery"]))
+        self.grid_rows(self.info, rows)
+        nvidia = any(g["vendor"] == "0x10de" for g in i["gpus"])
+        self.gpunote.set_text(
+            "NVIDIA card: it runs on the open driver (nouveau and NVK). Its clocks and power cannot be adjusted here."
+            if nvidia else "Intel graphics can be held faster but not past its top speed. AMD cards also get a power slider.")
 
     def run_test(self, button):
         button.set_sensitive(False)

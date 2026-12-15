@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Nival Boost, root helper:  nival-boost status | cpu off|balanced|max | gpu on|off | usb on|off | off
+"""Nival Boost, root helper:  nival-boost status | preset quiet|normal|gaming|max | set NAME NUMBER | off
 
 Safety: never touches voltages or clock multipliers. CPU limits are worked out from each PC's own
 firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger, watches
@@ -38,7 +38,7 @@ def load():
         with open(STATE) as f:
             return json.load(f)
     except (OSError, ValueError):
-        return {"cpu": "off", "gpu": False, "usb": False, "saved": {}, "message": ""}
+        return {"values": {}, "preset": "normal", "saved": {}, "message": ""}
 
 
 def save(state):
@@ -60,6 +60,10 @@ def set_saved(state, path, value):
 def restore(state, match):
     for path in [p for p in state["saved"] if match(p)]:
         write(path, state["saved"].pop(path))
+
+
+def original(state, path):
+    return state["saved"].get(path) or read(path)
 
 
 def temperature():
@@ -99,90 +103,174 @@ def limits():
     return tuple("%s/constraint_%d_power_limit_uw" % (base, names[n]) for n in ("long_term", "short_term"))
 
 
-def targets(state, level):
-    long_file, short_file = limits()
-    long = int(state["saved"].get(long_file) or read(long_file))
-    short = int(state["saved"].get(short_file) or read(short_file))
-    if long <= 0 or short <= long:
-        return None
-    if level == "balanced":
-        return {long_file: (long + short) // 2, short_file: short}
-    # Max: hold the burst limit for good, and let bursts go a quarter higher
-    return {long_file: short, short_file: short * 5 // 4}
-
-
-def cpu_files():
-    return glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference")
-
-
-def governor_files():
-    """For CPUs with no preference file: the classic speed governor."""
-    return [] if cpu_files() else glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor")
-
-
-def can_boost_cpu(state, level):
-    return bool((limits() and targets(state, level)) or cpu_files() or governor_files())
+def cpu_dirs():
+    return glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq")
 
 
 def gpu_cards():
-    """Intel and AMD graphics. (NVIDIA's own driver is not available on Nival.)"""
+    """Graphics cards Nival can tune: Intel and AMD."""
     return [c for c in glob.glob(SYS + "/class/drm/card[0-9]")
             if read(c + "/gt_RP0_freq_mhz") or read(c + "/device/power_dpm_force_performance_level")]
 
 
 def usb_disks():
-    found = []
-    for disk in glob.glob(SYS + "/block/sd*"):
-        if "/usb" in os.path.realpath(disk):
-            found.append(disk)
+    return [d for d in glob.glob(SYS + "/block/sd*") if "/usb" in os.path.realpath(d)]
+
+
+def knobs(state):
+    """Every slider this PC supports. Ranges come from the PC's own firmware."""
+    found = {}
+
+    def knob(key, group, label, low, high, stock, unit, files, raises=True, names=None):
+        if stock is None or high <= low:
+            return
+        value = state["values"].get(key, stock)
+        found[key] = {"group": group, "label": label, "min": low, "max": high, "stock": stock, "value": value,
+                      "unit": unit, "files": files, "raises": raises, "names": names}
+
+    lim = limits()
+    if lim:
+        long, short = (int(original(state, p) or 0) // 1_000_000 for p in lim)
+        if 0 < long < short:
+            knob("pl1", "cpu", "Sustained power", max(3, long // 2), short, long, "W", [(lim[0], 1_000_000)])
+            knob("pl2", "cpu", "Burst power", long, short * 5 // 4, short, "W", [(lim[1], 1_000_000)])
+    pref = [d + "/energy_performance_preference" for d in cpu_dirs() if read(d + "/energy_performance_preference")]
+    governor = [d + "/scaling_governor" for d in cpu_dirs() if read(d + "/scaling_governor")]
+    words = ["balance_power", "balance_performance", "performance"] if pref else ["powersave", "schedutil", "performance"]
+    mode = pref or governor
+    if mode:
+        now = original(state, mode[0])
+        stock = words.index(now) if now in words else 1
+        knob("mode", "cpu", "Speed preference", 0, 2, stock, "", [(p, words) for p in mode],
+             names=["Save power", "Balanced", "Performance"])
+    pstate = SYS + "/devices/system/cpu/intel_pstate"
+    pct = original(state, pstate + "/max_perf_pct")
+    if pct:
+        knob("cpupct", "cpu", "Highest CPU speed", 30, 100, int(pct), "%", [(pstate + "/max_perf_pct", 1)], raises=False)
+    off = original(state, pstate + "/no_turbo")
+    boost = SYS + "/devices/system/cpu/cpufreq/boost"
+    if off is not None:
+        knob("turbo", "cpu", "Turbo", 0, 1, 1 - int(off), "", [(pstate + "/no_turbo", "invert")], names=["Off", "On"])
+    elif original(state, boost) is not None:
+        knob("turbo", "cpu", "Turbo", 0, 1, int(original(state, boost)), "", [(boost, 1)], names=["Off", "On"])
+    for card in gpu_cards():
+        if read(card + "/gt_RP0_freq_mhz"):
+            low, high = int(read(card + "/gt_RPn_freq_mhz") or 100), int(read(card + "/gt_RP0_freq_mhz"))
+            for key, label, name, raises in (("gpumin", "Lowest graphics speed", "gt_min_freq_mhz", True),
+                                             ("gpumax", "Highest graphics speed", "gt_max_freq_mhz", False)):
+                now = original(state, card + "/" + name)
+                if now:
+                    knob(key, "gpu", label, low, high, int(now), "MHz", [(card + "/" + name, 1)], raises)
+        else:
+            path = card + "/device/power_dpm_force_performance_level"
+            words = ["low", "auto", "high"]
+            now = original(state, path)
+            knob("gpulevel", "gpu", "Performance level", 0, 2, words.index(now) if now in words else 1, "",
+                 [(path, words)], names=["Low", "Automatic", "High"])
+            for hw in glob.glob(card + "/device/hwmon/hwmon*"):
+                cap, least, most = original(state, hw + "/power1_cap"), read(hw + "/power1_cap_min"), read(hw + "/power1_cap_max")
+                if cap and most:
+                    knob("gpupower", "gpu", "Card power limit", int(least or cap) // 1_000_000, int(most) // 1_000_000,
+                         int(cap) // 1_000_000, "W", [(hw + "/power1_cap", 1_000_000)])
+    disks = usb_disks()
+    if disks:
+        ahead = original(state, disks[0] + "/queue/read_ahead_kb")
+        cache = original(state, disks[0] + "/bdi/max_bytes")
+        if ahead:
+            knob("readahead", "usb", "Read-ahead", 128, 4096, int(ahead), "KB",
+                 [(d + "/queue/read_ahead_kb", 1) for d in disks], raises=False)
+        if cache:
+            top = max(256, int(cache) >> 20)
+            knob("writecache", "usb", "Write cache", 4, top, int(cache) >> 20, "MB",
+                 [(d + "/bdi/max_bytes", 1 << 20) for d in disks], raises=False)
     return found
 
 
+def boosting(knob, value):
+    return knob["raises"] and value > knob["stock"]
+
+
+def preset_values(name, found):
+    """What each preset button means on this particular PC."""
+    want = {}
+    def put(key, pick):
+        if key in found:
+            k = found[key]
+            want[key] = max(k["min"], min(k["max"], int(pick(k))))
+    if name == "quiet":
+        put("pl1", lambda k: k["stock"] * 7 // 10)
+        put("pl2", lambda k: k["stock"] * 8 // 10)
+        put("mode", lambda k: 0)
+        put("gpumax", lambda k: (k["min"] + k["max"]) // 2)
+        put("gpulevel", lambda k: 0)
+    elif name == "gaming":
+        put("pl1", lambda k: (k["stock"] + k["max"]) // 2)
+        put("mode", lambda k: 1)
+        put("gpumin", lambda k: (k["min"] + k["max"]) // 2)
+    elif name == "max":
+        put("pl1", lambda k: k["max"])
+        put("pl2", lambda k: k["max"])
+        put("mode", lambda k: 2)
+        put("gpumin", lambda k: k["max"])
+        put("gpumax", lambda k: k["max"])
+        put("gpulevel", lambda k: 2)
+        put("gpupower", lambda k: k["max"])
+    return want
+
+
 def apply(state):
-    """Write whatever is switched on (again: power tools and firmware like to undo it)."""
-    if state["cpu"] != "off":
-        for path, value in ((limits() and targets(state, state["cpu"])) or {}).items():
-            set_saved(state, path, value)
-        for path in cpu_files():
-            set_saved(state, path, "performance" if state["cpu"] == "max" else "balance_performance")
-        if state["cpu"] == "max":
-            for path in governor_files():
-                set_saved(state, path, "performance")
-    if state["gpu"]:
-        for card in gpu_cards():
-            if read(card + "/gt_RP0_freq_mhz"):
-                set_saved(state, card + "/gt_min_freq_mhz", read(card + "/gt_RP0_freq_mhz"))
-            else:
-                set_saved(state, card + "/device/power_dpm_force_performance_level", "high")
-                for hw in glob.glob(card + "/device/hwmon/hwmon*"):
-                    most = read(hw + "/power1_cap_max")          # the card maker's own maximum
-                    if most and int(most) > 0:
-                        set_saved(state, hw + "/power1_cap", most)
-    if state["usb"]:
-        for disk in usb_disks():
-            set_saved(state, disk + "/queue/read_ahead_kb", 2048)
-            set_saved(state, disk + "/bdi/max_bytes", 128 << 20)
+    """Make the system match what was asked for (again: power tools and firmware like to undo it)."""
+    found = knobs(state)
+    desired = {}
+    for key, value in state["values"].items():
+        if key not in found:
+            continue
+        for path, how in found[key]["files"]:
+            desired[path] = how[value] if isinstance(how, list) else 1 - value if how == "invert" else value * how
+    restore(state, lambda p: p not in desired)
+    # a lowest speed cannot pass the highest one, so write the highest first, and again at the end
+    order = sorted(desired, key=lambda p: not p.endswith("gt_max_freq_mhz"))
+    for path in order + [p for p in order if p.endswith("gt_max_freq_mhz")]:
+        set_saved(state, path, desired[path])
 
 
-def stop_hot(state, why):
-    restore(state, lambda p: "/queue/" not in p and "/bdi/" not in p)
-    state.update(cpu="off", gpu=False, message=why)
+def danger():
+    heat = temperature()
+    if heat is None:
+        return "this PC gives no CPU temperature, so boosting is not safe"
+    if heat >= too_hot():
+        return "the CPU reached %d C" % heat
+    if not on_charger():
+        return "running on battery"
+    return ""
+
+
+def drop_boosts(state, why):
+    """Take away everything that raises a limit. Lowered (quiet) settings stay: they are the safe side."""
+    found = knobs(state)
+    for key in [k for k, v in state["values"].items() if k in found and boosting(found[k], v)]:
+        del state["values"][key]
+    state.update(preset="custom" if state["values"] else "normal", message=why)
+    apply(state)
+
+
+def is_boosting(state):
+    found = knobs(state)
+    return any(k in found and boosting(found[k], v) for k, v in state["values"].items())
 
 
 def check(state):
     """One watchdog round. Returns False when there is nothing left to watch."""
-    if state["cpu"] != "off" or state["gpu"]:
-        heat = temperature()
-        if heat is None or heat >= too_hot():
-            stop_hot(state, "Boost switched off: the CPU reached %s" % ("%d C" % heat if heat else "an unknown temperature"))
-        elif not on_charger():
-            stop_hot(state, "Boost switched off: running on battery")
-    apply(state)
-    return state["cpu"] != "off" or state["gpu"] or state["usb"]
+    why = danger() if is_boosting(state) else ""
+    if why:
+        drop_boosts(state, "Boost switched off: " + why)
+    else:
+        apply(state)
+    return bool(state["values"])
 
 
 def watchdog():
-    """A background copy that keeps checking while anything is boosted."""
+    """A background copy that keeps checking while anything is changed."""
     pid = read(RUN + "/pid")
     if pid and "nival-boost" in (read("/proc/%s/cmdline" % pid) or ""):
         return
@@ -196,9 +284,8 @@ def watchdog():
 
     def leave(*_):
         state = load()
-        stop_hot(state, "")
-        restore(state, lambda p: True)
-        state["usb"] = False
+        state["values"] = {}
+        apply(state)
         save(state)
         os._exit(0)
     signal.signal(signal.SIGTERM, leave)
@@ -211,15 +298,57 @@ def watchdog():
             os._exit(0)
 
 
+def gpu_list():
+    """Every graphics card, tunable or not."""
+    cards = []
+    for card in sorted(glob.glob(SYS + "/class/drm/card[0-9]")):
+        dev = os.path.realpath(card + "/device")
+        driver = os.path.basename(os.path.realpath(card + "/device/driver"))
+        name = ""
+        if os.getuid() == 0:
+            r = subprocess.run(["/usr/bin/lspci", "-s", os.path.basename(dev)], capture_output=True, text=True)
+            name = r.stdout.split(": ", 1)[-1].strip()
+        mhz = read(card + "/gt_act_freq_mhz")
+        heat = None
+        for path in glob.glob(card + "/device/hwmon/hwmon*/temp1_input"):
+            heat = int(read(path) or 0) // 1000
+        cards.append({"name": name or driver, "driver": driver, "vendor": read(card + "/device/vendor"),
+                      "mhz": int(mhz) if mhz else None, "temp": heat})
+    return cards
+
+
+def information():
+    cpu = read("/proc/cpuinfo") or ""
+    model = next((l.split(":", 1)[1].strip() for l in cpu.splitlines() if l.startswith("model name")), "Unknown")
+    speeds = [int(read(d + "/scaling_cur_freq") or 0) for d in cpu_dirs()]
+    memory = dict(l.split(":", 1) for l in (read("/proc/meminfo") or "").splitlines() if ":" in l)
+    gb = lambda k: round(int(memory.get(k, "0 kB").split()[0]) / 1048576, 1)
+    watts = None
+    meter = SYS + "/class/powercap/intel-rapl:0/energy_uj"
+    first = read(meter)
+    if first:
+        time.sleep(0.25)
+        second = read(meter)
+        if second and int(second) >= int(first):
+            watts = round((int(second) - int(first)) / 250000, 1)
+    ramspeed = ""
+    for tool in ("/usr/sbin/dmidecode",):
+        if os.getuid() == 0 and os.path.exists(tool):
+            out = subprocess.run([tool, "-t", "memory"], capture_output=True, text=True).stdout
+            seen = [l.split(":", 1)[1].strip() for l in out.splitlines() if "Configured Memory Speed" in l and "Unknown" not in l]
+            ramspeed = seen[0] if seen else ""
+    fans = [int(v) for v in (read(p) for p in glob.glob(SYS + "/class/hwmon/hwmon*/fan*_input")) if v]
+    battery = next((read(p) for p in glob.glob(SYS + "/class/power_supply/BAT*/capacity")), None)
+    return {"cpu": model, "threads": len(speeds), "mhz": max(speeds) // 1000 if speeds else None, "watts": watts,
+            "ram": [gb("MemTotal"), gb("MemAvailable")], "ramspeed": ramspeed, "fans": fans,
+            "battery": int(battery) if battery else None, "gpus": gpu_list()}
+
+
 def report(state):
-    lim = limits()
-    watts = lambda p: round(int(read(p)) / 1e6, 1)
-    cards = gpu_cards()
-    return {"cpu": state["cpu"], "gpu": state["gpu"], "usb": state["usb"], "message": state["message"],
-            "temp": temperature(), "charger": on_charger(), "cpu_ok": can_boost_cpu(state, "max") and temperature() is not None,
-            "watts": [watts(lim[0]), watts(lim[1])] if lim else None,
-            "gpu_ok": bool(cards) and temperature() is not None,
-            "usb_disks": len(usb_disks())}
+    found = knobs(state)
+    return {"knobs": {k: {x: v[x] for x in v if x not in ("files", "raises")} for k, v in found.items()},
+            "preset": state["preset"], "message": state["message"], "temp": temperature(), "limit": too_hot(),
+            "charger": on_charger(), "info": information()}
 
 
 def main(args):
@@ -227,38 +356,35 @@ def main(args):
     if args == ["status"]:
         print(json.dumps(report(state)))
         return 0
-    if args[:1] == ["cpu"] and args[1:] in (["off"], ["balanced"], ["max"]):
-        want = {"cpu": args[1]}
-    elif args[:1] == ["gpu"] and args[1:] in (["on"], ["off"]):
-        want = {"gpu": args[1] == "on"}
-    elif args[:1] == ["usb"] and args[1:] in (["on"], ["off"]):
-        want = {"usb": args[1] == "on"}
+    found = knobs(state)
+    if args[:1] == ["preset"] and args[1:] and args[1] in ("quiet", "normal", "gaming", "max") and len(args) == 2:
+        usb = {k: v for k, v in state["values"].items() if k in ("readahead", "writecache")}
+        values, preset = dict(preset_values(args[1], found), **usb), args[1]
+    elif args[:1] == ["set"] and len(args) == 3 and args[1] in found and args[2].isdigit():
+        k = found[args[1]]
+        values, preset = dict(state["values"]), "custom"
+        values[args[1]] = max(k["min"], min(k["max"], int(args[2])))        # never outside this PC's range
+        if "gpumin" in values or "gpumax" in values:
+            low = values.get("gpumin", found.get("gpumin", {}).get("stock", 0))
+            high = values.get("gpumax", found.get("gpumax", {}).get("stock", 10 ** 6))
+            if low > high:
+                values["gpumin" if args[1] == "gpumax" else "gpumax"] = values[args[1]]
     elif args == ["off"]:
-        want = {"cpu": "off", "gpu": False, "usb": False}
+        values, preset = {}, "normal"
     else:
         print(__doc__, file=sys.stderr)
         return 64
-    if want.get("cpu", "off") != "off" or want.get("gpu"):
+    values = {k: v for k, v in values.items() if k in found and v != found[k]["stock"]}
+    if any(boosting(found[k], v) for k, v in values.items()):
         heat = temperature()
-        problem = ("this PC gives no CPU temperature, so boosting is not safe" if heat is None else
-                   "the CPU is already %d C: let it cool down" % heat if heat >= too_hot() - 10 else
-                   "plug in the charger first" if not on_charger() else
-                   "this CPU has nothing Nival can adjust" if want.get("cpu", "off") != "off" and not can_boost_cpu(state, want["cpu"]) else
-                   "no supported graphics chip" if want.get("gpu") and not gpu_cards() else "")
+        problem = danger() or ("the CPU is already %d C: let it cool down" % heat if heat >= too_hot() - 10 else "")
         if problem:
             print(problem, file=sys.stderr)
             return 1
-    # put the old values back first, then apply what is wanted now
-    if "cpu" in want:
-        restore(state, lambda p: "/powercap/" in p or "/cpufreq/" in p)
-    if "gpu" in want:
-        restore(state, lambda p: "/drm/" in p)
-    if "usb" in want:
-        restore(state, lambda p: "/queue/" in p or "/bdi/" in p)
-    state.update(want, message="")
+    state.update(values=values, preset=preset, message="")
     apply(state)
     save(state)
-    if state["cpu"] != "off" or state["gpu"] or state["usb"]:
+    if state["values"]:
         watchdog()
     return 0
 

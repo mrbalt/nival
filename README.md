@@ -26,11 +26,16 @@ No frame-rate gain has been benchmarked against other systems.
 
 An optional app, off until you turn it on.
 
-- **CPU:** lets it hold a higher power for longer, scaled to what each PC's firmware allows. No clock
-  or voltage overclocking.
-- **Graphics:** Intel: holds the top speed. AMD: high performance level and the card's maximum power.
-- **USB drives:** bigger read-ahead and write cache, plus a speed test.
+- **Presets:** Quiet, Normal, Gaming, Max.
+- **Sliders:** sustained and burst power, speed preference, top CPU speed, turbo, graphics speeds (Intel),
+  performance level and card power (AMD), USB read-ahead and write cache. Ranges come from each PC's own
+  firmware. No clock-multiplier or voltage overclocking.
+- **Info:** CPU, graphics, temperatures, power draw, memory, fans, battery.
+- **Software:** shows which game tools and graphics drivers are installed.
 - **RAM:** XMP/EXPO can only be set in the BIOS; the app explains how.
+
+**NVIDIA cards** use the open driver (nouveau and NVK), not NVIDIA's own, which does not run on musl.
+Expect lower frame rates, especially on GTX 10-series and older. Not tested on NVIDIA hardware.
 
 **Use at your own risk.** More power means more heat and wear. It needs the charger, switches the CPU
 and graphics boost off near the chip's heat limit or on battery, and resets on restart. No safeguard
