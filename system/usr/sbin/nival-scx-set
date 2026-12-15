@@ -1,0 +1,13 @@
+#!/bin/sh
+# nival-scx-set off | scx_lavd | scx_bpfland | status
+C=/etc/conf.d/nival-scx
+case $1 in
+    status) . $C 2>/dev/null; echo "Chosen: ${SCHEDULER:-off}"
+            echo "Running now: $(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo 'none (plain BORE)')" ;;
+    off|scx_lavd|scx_bpfland)
+        printf 'SCHEDULER=%s\nSCX_FLAGS=""\n' "$1" > $C
+        rc-service nival-scx stop >/dev/null 2>&1
+        if [ "$1" != off ]; then rc-service nival-scx start >/dev/null 2>&1; sleep 1; fi
+        "$0" status ;;
+    *) echo "usage: nival-scx-set off|scx_lavd|scx_bpfland|status"; exit 1 ;;
+esac
