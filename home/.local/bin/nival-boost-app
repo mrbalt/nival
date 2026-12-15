@@ -87,6 +87,53 @@ def ignore_wheel(widget, _event):
     return False          # pass it on, so the page still scrolls
 
 
+BURN = HOME + "/.local/bin/nival-burn"
+
+
+class TooHot(RuntimeError):
+    pass
+
+
+def cpu_temperature():
+    """Hottest processor reading in C, or None."""
+    found = []
+    for zone in glob.glob("/sys/class/thermal/thermal_zone*"):
+        try:
+            if open(zone + "/type").read().strip() in ("x86_pkg_temp", "TCPU", "cpu-thermal"):
+                found.append(int(open(zone + "/temp").read()) / 1000)
+        except (OSError, ValueError):
+            pass
+    for hw in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(hw + "/name").read().strip() in ("coretemp", "k10temp", "zenpower"):
+                found += [int(open(p).read()) / 1000 for p in glob.glob(hw + "/temp*_input")]
+        except (OSError, ValueError):
+            pass
+    return max(found) if found else None
+
+
+def full_load(seconds, stop, limit, heat=cpu_temperature, program=BURN):
+    """Heavy vector maths on every thread (as wide as this processor can). Watched: killed if it stays too hot."""
+    job = subprocess.Popen([program, str(max(1, round(seconds)))], stdout=subprocess.PIPE, text=True)
+    hot = 0
+    try:
+        while job.poll() is None:
+            now = heat()
+            if stop.is_set():
+                raise RuntimeError("cancelled")
+            # a momentary spike is normal; stop when it stays there, or at once if far past
+            hot = hot + 1 if now is None or now >= limit else 0
+            if hot >= 4 or (now is not None and now >= limit + 8):
+                raise TooHot("the processor reached %s under full load"
+                             % ("an unknown temperature" if now is None else "%d °C" % now))
+            time.sleep(0.5)
+        return float(job.stdout.read())
+    finally:
+        if job.poll() is None:
+            job.kill()
+        job.wait()
+
+
 def benchmark(seconds, stop):
     """How much work all processor threads get through, in MB hashed per second."""
     block, done, end = os.urandom(1 << 20), [], time.monotonic() + seconds
@@ -132,9 +179,22 @@ def verdict(results, stock):
 class AutoTune:
     """Tries several power limits, measures each, keeps the most efficient one."""
 
-    def __init__(self, knobs, limit, say, stop, run=None, bench=benchmark, warm=15, measure=15):
+    def __init__(self, knobs, limit, say, stop, run=None, bench=None, warm=None, measure=15, cool=True):
         self.knobs, self.limit, self.say, self.stop = knobs, limit, say, stop
-        self.run, self.bench, self.warm, self.measure = run or helper, bench, warm, measure
+        if bench is None:           # the heavy test when it is installed, else the light one
+            bench = (lambda s, e: full_load(s, e, limit)) if os.access(BURN, os.X_OK) else benchmark
+        # big processors take longer to settle at a power limit
+        warm = warm if warm is not None else 15 if knobs.get("pl1", {}).get("stock", 0) <= 28 else 30
+        self.run, self.bench, self.warm, self.measure, self.cool = run or helper, bench, warm, measure, cool
+
+    def wait_to_cool(self):
+        """So every step starts from about the same temperature."""
+        end = time.monotonic() + 30
+        while self.cool and time.monotonic() < end and not self.stop.is_set():
+            now = cpu_temperature()
+            if now is None or now <= self.limit - 25:
+                break
+            time.sleep(1)
 
     def set(self, key, value):
         code, _o, error = self.run("set", key, str(value))
@@ -183,12 +243,19 @@ class AutoTune:
                 self.limits(watts, watts)
                 if "mode" in self.knobs:        # otherwise "save power" holds the speed down and hides the limit
                     self.set("mode", 2)
-                self.bench(self.warm, self.stop)
-                parts, drawn = [], []
-                for _ in range(3):              # the middle of three short measurements ignores a passing hiccup
-                    s = self.measure_part(parts)
-                    if s.get("info", {}).get("watts") is not None:
-                        drawn.append(s["info"]["watts"])
+                self.wait_to_cool()
+                try:
+                    self.bench(self.warm, self.stop)
+                    parts, drawn = [], []
+                    for _ in range(3):              # the middle of three short measurements ignores a passing hiccup
+                        s = self.measure_part(parts)
+                        if s.get("info", {}).get("watts") is not None:
+                            drawn.append(s["info"]["watts"])
+                except TooHot as error:
+                    if not results:
+                        raise TooHot("%s. Heat, not the power limit, is what holds this PC back: clean the vents "
+                                     "and keep it on a hard surface" % error)
+                    break                       # judge the steps that did finish
                 speed = sorted(parts)[1]
                 if self.stop.is_set():
                     raise RuntimeError("cancelled")
@@ -314,7 +381,7 @@ class Boost(Gtk.Window):
         self.label(self.pages["cpu"], "Power limits and speed preference come from this PC's own firmware. "
                                       "Clock multipliers and voltages are never touched.")
         self.head(self.pages["cpu"], "Auto-tune")
-        self.label(self.pages["cpu"], "Runs the processor hard for about three minutes at several power limits and keeps "
+        self.label(self.pages["cpu"], "Runs the processor hard for a few minutes at several power limits and keeps "
                                       "the lowest one that is nearly as fast as the best. Voltage is not changed. "
                                       "Close games first; a charger is best.")
         self.tune_button = Gtk.Button(label="Start auto-tune")
@@ -573,8 +640,8 @@ class Boost(Gtk.Window):
         def work():
             try:
                 results, best, why = tune.go()
-                rows = ["%s %d W limit:  %d MB/s,  drew %s W,  %s °C" %
-                        ("→" if r == best else "   ", r[0], r[1], "?" if r[3] is None else "%g" % r[3], r[2]) for r in results]
+                rows = ["%s %d W limit:  score %d,  drew %s W,  %s °C" %
+                        ("→" if r == best else "   ", r[0], round(r[1] / 1000), "?" if r[3] is None else "%g" % r[3], r[2]) for r in results]
                 end = "Set to %d W. It resets on restart.  " % best[0] if best else ""
                 say("\n".join(rows) + "\n\n" + end + why)
             except Exception as error:

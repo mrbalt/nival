@@ -3,7 +3,7 @@
 
 Safety: never touches voltages or clock multipliers. CPU limits are worked out from each PC's own
 firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger or at least 30% battery, watches
-the temperature and puts everything back near the chip's critical point (85-95 C). Nothing survives a restart.
+the temperature and puts everything back near the chip's critical point (85-90 C). Nothing survives a restart.
 """
 import glob, json, os, signal, subprocess, sys, time
 
@@ -93,9 +93,11 @@ def temperature():
 
 def too_hot():
     """8 C under the chip's own critical temperature, kept between 85 and 95."""
-    crit = [int(v) // 1000 for v in (read(p) for p in glob.glob(SYS + "/class/hwmon/hwmon*/temp*_crit"))
-            if v and v.isdigit() and int(v) >= 80000]
-    return max(85, min(95, min(crit) - 8)) if crit else TOO_HOT
+    crit = []
+    for hw in glob.glob(SYS + "/class/hwmon/hwmon*"):
+        if read(hw + "/name") in ("coretemp", "k10temp", "zenpower"):        # the processor's, not the SSD's
+            crit += [int(v) // 1000 for v in (read(p) for p in glob.glob(hw + "/temp*_crit")) if v and v.isdigit()]
+    return max(85, min(90, min(crit) - 8)) if crit else TOO_HOT
 
 
 def on_charger():
