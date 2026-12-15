@@ -27,9 +27,9 @@ No frame-rate gain has been benchmarked against other systems.
 An optional app, off until you turn it on.
 
 - **Presets:** Quiet, Normal, Gaming, Max.
-- **Sliders:** sustained and burst power, speed preference, top CPU speed, turbo, graphics speeds (Intel),
+- **Sliders:** sustained and burst power, speed preference, top CPU speed, turbo, core clock (Intel), core and memory clock (AMD with overdrive),
   performance level and card power (AMD), USB read-ahead and write cache. Ranges come from each PC's own
-  firmware. No clock-multiplier or voltage overclocking.
+  firmware. No voltage changes and no CPU multiplier overclocking.
 - **Info:** CPU, graphics, temperatures, power draw, memory, fans, battery.
 - **Software:** shows which game tools and graphics drivers are installed.
 - **RAM:** XMP/EXPO can only be set in the BIOS; the app explains how.

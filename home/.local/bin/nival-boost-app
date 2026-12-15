@@ -319,7 +319,9 @@ class Boost(Gtk.Window):
         nvidia = any(g["vendor"] == "0x10de" for g in i["gpus"])
         self.gpunote.set_text(
             "NVIDIA card: it runs on the open driver (nouveau and NVK). Its clocks and power cannot be adjusted here."
-            if nvidia else "Intel graphics can be held faster but not past its top speed. AMD cards also get a power slider.")
+            if nvidia else "Intel graphics: the core clock can be held higher but not past its top speed. It has no memory of its own; "
+            "it shares the RAM. AMD cards get core clock, memory clock and power sliders when overdrive is enabled "
+            "(kernel option amdgpu.ppfeaturemask=0xffffffff). Too high a clock can freeze the screen: restart to reset.")
 
     def run_test(self, button):
         button.set_sensitive(False)
