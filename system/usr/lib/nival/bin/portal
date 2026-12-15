@@ -129,7 +129,7 @@ class Portal(Gtk.Window):
             self.status.set_text(f"No sign-in page showed up. {self.works} loads fine, so you should be online.")
             self.view.load_uri(self.works)
         else:
-            self.tell("None of the test pages loaded. Type a school address in the bar, or press Network check and tell Claude.")
+            self.tell("None of the test pages loaded. Type a school address in the bar, or press Network check.")
             self.status.set_text("Nothing loaded. Press Network check to save a report.")
 
     def give_up(self):

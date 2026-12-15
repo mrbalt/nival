@@ -32,7 +32,7 @@ fi
 cp "$out" "$HOME/netcheck.txt" 2>/dev/null
 
 if [ "$saved" = yes ]; then
-    head="SAVED on the USB stick as NETREPORT.TXT. Restart into your other system and tell Claude to read it."
+    head="SAVED on the USB stick as NETREPORT.TXT. Restart into your other system to read it."
 else
     head="Could NOT save to the USB stick (it was not found). The report is only in ~/netcheck.txt - read it out instead."
 fi

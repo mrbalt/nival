@@ -5,4 +5,3 @@ x-scheme-handler/https=obscurant.desktop
 x-scheme-handler/http=obscurant.desktop
 application/xhtml+xml=obscurant.desktop
 text/html=obscurant.desktop
-x-scheme-handler/claude-cli=claude-code-url-handler.desktop
