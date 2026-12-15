@@ -169,6 +169,10 @@ def verdict(results, stock):
     top = max(r[1] for r in results)
     if top >= base[1] * 1.05:
         best = min((r for r in results if r[1] >= top * 0.95), key=lambda r: r[0])
+        # a higher limit can only help if the processor was actually using up the normal one
+        if best[0] > stock and base[3] and base[3] < stock * 0.85:
+            return None, ("Speeds differed, but at the normal setting the processor drew only %g W of the %d W "
+                          "allowed, so the power limit is not the reason. Nothing was changed." % (base[3], stock))
         return best, "%d%% faster than normal." % round((best[1] / base[1] - 1) * 100)
     for r in results:          # no faster: is there a lower limit that loses nothing and really draws less?
         if r[0] < stock and r[1] >= base[1] * 0.97 and r[3] and base[3] and r[3] <= base[3] * 0.9:
