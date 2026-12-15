@@ -5,6 +5,8 @@ case $1 in
 add)
 	dev=/dev/${2#/dev/}
 	[ -b "$dev" ] || exit 0
+	# one mount at a time, so two plug-in events for the same stick cannot both mount it
+	exec 9>/run/nival-automount.lock; flock 9
 	grep -q "^$dev " /proc/mounts && exit 0
 	fs=$(blkid -o value -s TYPE "$dev" 2>/dev/null) || exit 0
 	[ -n "$fs" ] || exit 0

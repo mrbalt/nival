@@ -94,6 +94,9 @@ install -m 755 "$HOME/nival-fixes/automount/nival-automount" "$R/usr/local/bin/n
 install -m 644 "$HOME/nival-fixes/automount/70-nival-automount.rules" "$R/etc/udev/rules.d/70-nival-automount.rules"
 mkdir -p "$R/media"
 printf 'permit nopass :wheel cmd /usr/local/bin/nival-automount\n' > "$R/etc/doas.d/zz-nival-eject.conf"; chmod 600 "$R/etc/doas.d/zz-nival-eject.conf"
+# Nival Boost (off until the user turns it on)
+install -m 755 "$HOME/nival-fixes/boost/nival-boost" "$R/usr/local/bin/nival-boost"
+printf 'permit nopass :wheel cmd /usr/local/bin/nival-boost\n' > "$R/etc/doas.d/zz-nival-boost.conf"; chmod 600 "$R/etc/doas.d/zz-nival-boost.conf"
 mkdir -p "$R/etc/lightdm/lightdm.conf.d"
 printf '[Seat:*]\nautologin-user=nival\nautologin-user-timeout=0\n' > "$R/etc/lightdm/lightdm.conf.d/50-nival-live.conf"
 echo '(sleep 5; mkdir /tmp/.installer-started 2>/dev/null && doas /usr/bin/python3 /usr/lib/nival/nival-installer.py) >/tmp/installer.log 2>&1 &' >> "$R/home/nival/.config/modern/session.sh"

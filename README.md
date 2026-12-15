@@ -1,7 +1,40 @@
 # Nival
 
-A small Alpine Linux (musl) desktop built to run from a USB stick: jwm, a glass-style dock and apps,
-window effects (jelly, genie, sand), touch gestures, a graphical installer and first-boot setup.
+A light Alpine Linux (musl) desktop: jwm, a glass-style dock and apps, window effects (jelly, genie,
+sand), touch gestures, a graphical installer and first-boot setup. It installs onto a PC's drive.
+The ISO also starts a live session, so you can try it first.
+
+## Size
+
+| | |
+|---|---|
+| ISO download | 2.1 GB |
+| Installed system | about 3.8 GB (before your own apps and files) |
+| Memory at idle | about 500 MB (measured in a virtual machine, live session) |
+
+## Games
+
+- GameMode puts the CPU at full speed while a game started with `game <command>` runs.
+- MangoHud shows FPS and frame times (also via `game <command>`).
+- A light desktop leaves more memory and CPU for the game.
+- Compressed swap in RAM (zram) and earlyoom help avoid freezes when memory runs out.
+- **Nival Boost** (below) raises power limits.
+
+No frame-rate gain has been benchmarked against other systems.
+
+## Nival Boost
+
+An optional app, off until you turn it on.
+
+- **CPU:** lets it hold a higher power for longer, scaled to what each PC's firmware allows. No clock
+  or voltage overclocking.
+- **Graphics:** Intel: holds the top speed. AMD: high performance level and the card's maximum power.
+- **USB drives:** bigger read-ahead and write cache, plus a speed test.
+- **RAM:** XMP/EXPO can only be set in the BIOS; the app explains how.
+
+**Use at your own risk.** More power means more heat and wear. It needs the charger, switches the CPU
+and graphics boost off near the chip's heat limit or on battery, and resets on restart. No safeguard
+covers every PC. Tested so far only on a simulated system, not yet on real hardware.
 
 ## Layout
 

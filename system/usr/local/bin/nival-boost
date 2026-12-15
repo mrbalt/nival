@@ -1,0 +1,267 @@
+#!/usr/bin/python3 -I
+"""Nival Boost, root helper:  nival-boost status | cpu off|balanced|max | gpu on|off | usb on|off | off
+
+Safety: never touches voltages or clock multipliers. CPU limits are worked out from each PC's own
+firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger, watches
+the temperature and puts everything back near the chip's critical point (85-95 C). Nothing survives a restart.
+"""
+import glob, json, os, signal, subprocess, sys, time
+
+SYS = "/sys"
+RUN = "/run/nival-boost"
+if os.getuid() != 0:            # tests only: a pretend /sys, never for root
+    SYS = os.environ.get("NIVAL_BOOST_SYS", SYS)
+    RUN = os.environ.get("NIVAL_BOOST_RUN", RUN)
+STATE = RUN + "/state.json"
+TOO_HOT = 90
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def write(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"cpu": "off", "gpu": False, "usb": False, "saved": {}, "message": ""}
+
+
+def save(state):
+    os.makedirs(RUN, exist_ok=True)
+    with open(STATE + ".new", "w") as f:
+        json.dump(state, f)
+    os.replace(STATE + ".new", STATE)
+
+
+def set_saved(state, path, value):
+    """Change a setting, remembering what it was before the first change."""
+    old = read(path)
+    if old is None:
+        return False
+    state["saved"].setdefault(path, old)
+    return write(path, value)
+
+
+def restore(state, match):
+    for path in [p for p in state["saved"] if match(p)]:
+        write(path, state["saved"].pop(path))
+
+
+def temperature():
+    """Hottest CPU reading in C, or None."""
+    found = []
+    for zone in glob.glob(SYS + "/class/thermal/thermal_zone*"):
+        if read(zone + "/type") in ("x86_pkg_temp", "TCPU", "cpu-thermal"):
+            found.append(read(zone + "/temp"))
+    for hw in glob.glob(SYS + "/class/hwmon/hwmon*"):
+        if read(hw + "/name") in ("coretemp", "k10temp", "zenpower"):
+            found += [read(p) for p in glob.glob(hw + "/temp*_input")]
+    values = [int(v) / 1000 for v in found if v and v.lstrip("-").isdigit()]
+    return max(values) if values else None
+
+
+def too_hot():
+    """8 C under the chip's own critical temperature, kept between 85 and 95."""
+    crit = [int(v) // 1000 for v in (read(p) for p in glob.glob(SYS + "/class/hwmon/hwmon*/temp*_crit"))
+            if v and v.isdigit() and int(v) >= 80000]
+    return max(85, min(95, min(crit) - 8)) if crit else TOO_HOT
+
+
+def on_charger():
+    supplies = glob.glob(SYS + "/class/power_supply/*")
+    mains = [read(s + "/online") for s in supplies if read(s + "/type") == "Mains"]
+    if mains:
+        return "1" in mains
+    return not any(read(s + "/type") == "Battery" for s in supplies)       # a desktop
+
+
+def limits():
+    """(sustained limit file, burst limit file) of the CPU package, or None."""
+    base = SYS + "/class/powercap/intel-rapl:0"
+    names = {read("%s/constraint_%d_name" % (base, i)): i for i in range(3)}
+    if "long_term" not in names or "short_term" not in names:
+        return None
+    return tuple("%s/constraint_%d_power_limit_uw" % (base, names[n]) for n in ("long_term", "short_term"))
+
+
+def targets(state, level):
+    long_file, short_file = limits()
+    long = int(state["saved"].get(long_file) or read(long_file))
+    short = int(state["saved"].get(short_file) or read(short_file))
+    if long <= 0 or short <= long:
+        return None
+    if level == "balanced":
+        return {long_file: (long + short) // 2, short_file: short}
+    # Max: hold the burst limit for good, and let bursts go a quarter higher
+    return {long_file: short, short_file: short * 5 // 4}
+
+
+def cpu_files():
+    return glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference")
+
+
+def governor_files():
+    """For CPUs with no preference file: the classic speed governor."""
+    return [] if cpu_files() else glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor")
+
+
+def can_boost_cpu(state, level):
+    return bool((limits() and targets(state, level)) or cpu_files() or governor_files())
+
+
+def gpu_cards():
+    """Intel and AMD graphics. (NVIDIA's own driver is not available on Nival.)"""
+    return [c for c in glob.glob(SYS + "/class/drm/card[0-9]")
+            if read(c + "/gt_RP0_freq_mhz") or read(c + "/device/power_dpm_force_performance_level")]
+
+
+def usb_disks():
+    found = []
+    for disk in glob.glob(SYS + "/block/sd*"):
+        if "/usb" in os.path.realpath(disk):
+            found.append(disk)
+    return found
+
+
+def apply(state):
+    """Write whatever is switched on (again: power tools and firmware like to undo it)."""
+    if state["cpu"] != "off":
+        for path, value in ((limits() and targets(state, state["cpu"])) or {}).items():
+            set_saved(state, path, value)
+        for path in cpu_files():
+            set_saved(state, path, "performance" if state["cpu"] == "max" else "balance_performance")
+        if state["cpu"] == "max":
+            for path in governor_files():
+                set_saved(state, path, "performance")
+    if state["gpu"]:
+        for card in gpu_cards():
+            if read(card + "/gt_RP0_freq_mhz"):
+                set_saved(state, card + "/gt_min_freq_mhz", read(card + "/gt_RP0_freq_mhz"))
+            else:
+                set_saved(state, card + "/device/power_dpm_force_performance_level", "high")
+                for hw in glob.glob(card + "/device/hwmon/hwmon*"):
+                    most = read(hw + "/power1_cap_max")          # the card maker's own maximum
+                    if most and int(most) > 0:
+                        set_saved(state, hw + "/power1_cap", most)
+    if state["usb"]:
+        for disk in usb_disks():
+            set_saved(state, disk + "/queue/read_ahead_kb", 2048)
+            set_saved(state, disk + "/bdi/max_bytes", 128 << 20)
+
+
+def stop_hot(state, why):
+    restore(state, lambda p: "/queue/" not in p and "/bdi/" not in p)
+    state.update(cpu="off", gpu=False, message=why)
+
+
+def check(state):
+    """One watchdog round. Returns False when there is nothing left to watch."""
+    if state["cpu"] != "off" or state["gpu"]:
+        heat = temperature()
+        if heat is None or heat >= too_hot():
+            stop_hot(state, "Boost switched off: the CPU reached %s" % ("%d C" % heat if heat else "an unknown temperature"))
+        elif not on_charger():
+            stop_hot(state, "Boost switched off: running on battery")
+    apply(state)
+    return state["cpu"] != "off" or state["gpu"] or state["usb"]
+
+
+def watchdog():
+    """A background copy that keeps checking while anything is boosted."""
+    pid = read(RUN + "/pid")
+    if pid and "nival-boost" in (read("/proc/%s/cmdline" % pid) or ""):
+        return
+    if os.getuid() != 0 or os.fork():
+        return
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    write(RUN + "/pid", os.getpid())
+
+    def leave(*_):
+        state = load()
+        stop_hot(state, "")
+        restore(state, lambda p: True)
+        state["usb"] = False
+        save(state)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, leave)
+    while True:
+        time.sleep(3)
+        state = load()
+        busy = check(state)
+        save(state)
+        if not busy:
+            os._exit(0)
+
+
+def report(state):
+    lim = limits()
+    watts = lambda p: round(int(read(p)) / 1e6, 1)
+    cards = gpu_cards()
+    return {"cpu": state["cpu"], "gpu": state["gpu"], "usb": state["usb"], "message": state["message"],
+            "temp": temperature(), "charger": on_charger(), "cpu_ok": can_boost_cpu(state, "max") and temperature() is not None,
+            "watts": [watts(lim[0]), watts(lim[1])] if lim else None,
+            "gpu_ok": bool(cards) and temperature() is not None,
+            "usb_disks": len(usb_disks())}
+
+
+def main(args):
+    state = load()
+    if args == ["status"]:
+        print(json.dumps(report(state)))
+        return 0
+    if args[:1] == ["cpu"] and args[1:] in (["off"], ["balanced"], ["max"]):
+        want = {"cpu": args[1]}
+    elif args[:1] == ["gpu"] and args[1:] in (["on"], ["off"]):
+        want = {"gpu": args[1] == "on"}
+    elif args[:1] == ["usb"] and args[1:] in (["on"], ["off"]):
+        want = {"usb": args[1] == "on"}
+    elif args == ["off"]:
+        want = {"cpu": "off", "gpu": False, "usb": False}
+    else:
+        print(__doc__, file=sys.stderr)
+        return 64
+    if want.get("cpu", "off") != "off" or want.get("gpu"):
+        heat = temperature()
+        problem = ("this PC gives no CPU temperature, so boosting is not safe" if heat is None else
+                   "the CPU is already %d C: let it cool down" % heat if heat >= too_hot() - 10 else
+                   "plug in the charger first" if not on_charger() else
+                   "this CPU has nothing Nival can adjust" if want.get("cpu", "off") != "off" and not can_boost_cpu(state, want["cpu"]) else
+                   "no supported graphics chip" if want.get("gpu") and not gpu_cards() else "")
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
+    # put the old values back first, then apply what is wanted now
+    if "cpu" in want:
+        restore(state, lambda p: "/powercap/" in p or "/cpufreq/" in p)
+    if "gpu" in want:
+        restore(state, lambda p: "/drm/" in p)
+    if "usb" in want:
+        restore(state, lambda p: "/queue/" in p or "/bdi/" in p)
+    state.update(want, message="")
+    apply(state)
+    save(state)
+    if state["cpu"] != "off" or state["gpu"] or state["usb"]:
+        watchdog()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

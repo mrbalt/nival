@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Nival Boost: the window for nival-boost."""
+import json, os, runpy, subprocess, threading, time
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+HOME = os.path.expanduser("~")
+GLASS = runpy.run_path(HOME + "/.local/lib/nival-glass/glass_ui.py", run_name="glass")
+HELPER = "/usr/local/bin/nival-boost"
+CSS = """
+.head { font-weight: bold; font-size: 15px; }
+.warn { color: #ffcc66; }
+button.choice:checked { background-color: rgba(255,255,255,0.28); }
+"""
+WARNING = """Boosting makes your PC use more power and run hotter.
+
+• Use it only with the charger in and the vents clear, never on a bed or blanket.
+• Heat and power wear the battery, fan and chips faster. You use this at your own risk.
+• Nival switches the CPU and GPU boost off when the chip gets close to its heat limit or on battery, and everything resets on restart.
+• No safeguard can cover every PC. If it smells hot, freezes or shuts off, stop using it."""
+
+
+def helper(*args):
+    r = subprocess.run(["doas", HELPER, *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr.strip()
+
+
+def speed_test():
+    """Write then read back 256 MB in the home folder. Returns (write MB/s, read MB/s)."""
+    path, size = HOME + "/.cache/nival-speedtest", 256
+    os.makedirs(HOME + "/.cache", exist_ok=True)
+    if os.statvfs(HOME).f_bavail * os.statvfs(HOME).f_frsize < (size + 500) << 20:
+        raise OSError("not enough free space")
+    block = os.urandom(1 << 20)
+    try:
+        start = time.monotonic()
+        with open(path, "wb") as f:
+            for _ in range(size):
+                f.write(block)
+            f.flush()
+            os.fsync(f.fileno())
+        written = size / (time.monotonic() - start)
+        with open(path, "rb", buffering=0) as f:
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)        # read the drive, not the RAM copy
+            start = time.monotonic()
+            while f.read(1 << 20):
+                pass
+        return written, size / (time.monotonic() - start)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+class Boost(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Nival Boost")
+        self.set_default_size(520, -1)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+        self.connect("draw", GLASS["paint_glass"])
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=22)
+        self.add(box)
+        self.busy, self.agreed = False, os.path.exists(HOME + "/.config/modern/boost-agreed")
+        self.status = self.label(box, "")
+        note = self.label(box, "Use the charger. More speed means more heat. Resets on restart.")
+        note.get_style_context().add_class("warn")
+
+        self.head(box, "Processor")
+        self.label(box, "Lets the CPU run harder for longer, as far as this PC allows. Clock speeds are not overclocked.")
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        self.cpu = {}
+        first = None
+        for key, text in (("off", "Normal"), ("balanced", "Boost"), ("max", "Max")):
+            b = Gtk.RadioButton.new_with_label_from_widget(first, text)
+            first = first or b
+            b.set_mode(False)
+            b.get_style_context().add_class("choice")
+            b.connect("toggled", lambda w, k=key: w.get_active() and self.change("cpu", k))
+            row.pack_start(b, True, True, 0)
+            self.cpu[key] = b
+
+        self.head(box, "Graphics")
+        self.gpu = self.switch(box, "Keep the graphics chip at its top speed (not above it)", "gpu")
+        self.head(box, "USB drives")
+        self.usb = self.switch(box, "Bigger read-ahead and write cache. Always eject before unplugging.", "usb")
+        test = Gtk.Button(label="Test this drive's speed")
+        test.connect("clicked", self.run_test)
+        box.pack_start(test, False, False, 0)
+
+        self.head(box, "Memory (XMP)")
+        self.label(box, "XMP/EXPO can only be turned on in the BIOS: restart, press Del or F2, find XMP or EXPO, save. "
+                        "Many laptops have no such option. If the PC stops starting, reset the BIOS to defaults.")
+        off = Gtk.Button(label="Put everything back to normal")
+        off.connect("clicked", lambda _b: self.change("all", None))
+        box.pack_start(off, False, False, 6)
+        self.refresh()
+        GLib.timeout_add_seconds(3, self.refresh)
+
+    def label(self, box, text):
+        w = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=58)
+        box.pack_start(w, False, False, 0)
+        return w
+
+    def head(self, box, text):
+        w = self.label(box, text)
+        w.get_style_context().add_class("head")
+        w.set_margin_top(10)
+
+    def switch(self, box, text, name):
+        row = Gtk.Box(spacing=12)
+        row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=48), True, True, 0)
+        s = Gtk.Switch(valign=Gtk.Align.CENTER)
+        s.connect("notify::active", lambda w, _p: self.change(name, "on" if w.get_active() else "off"))
+        row.pack_end(s, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        return s
+
+    def agree(self):
+        if self.agreed:
+            return True
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                              text="Before you boost", secondary_text=WARNING)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "I understand the risk", Gtk.ResponseType.OK)
+        self.agreed = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if self.agreed:
+            os.makedirs(HOME + "/.config/modern", exist_ok=True)
+            open(HOME + "/.config/modern/boost-agreed", "w").close()
+        return self.agreed
+
+    def change(self, what, value):
+        if self.busy:
+            return
+        if value not in (None, "off") and not self.agree():
+            self.refresh()
+            return
+        code, _out, error = helper("off") if what == "all" else helper(what, value)
+        self.refresh()
+        if code:
+            self.status.set_text("Not changed: " + (error or "the helper failed"))
+            self.hold = time.monotonic() + 6
+
+    def refresh(self):
+        code, out, error = helper("status")
+        self.busy = True
+        try:
+            s = json.loads(out)
+            self.cpu[s["cpu"]].set_active(True)
+            self.gpu.set_active(s["gpu"])
+            self.usb.set_active(s["usb"])
+            for b in self.cpu.values():
+                b.set_sensitive(s["cpu_ok"])
+            self.gpu.set_sensitive(s["gpu_ok"])
+            if time.monotonic() > getattr(self, "hold", 0):
+                parts = ["CPU %d °C" % s["temp"] if s["temp"] is not None else "No temperature sensor",
+                         "charger in" if s["charger"] else "on battery"]
+                if s["watts"]:
+                    parts.append("power limit %g W (burst %g W)" % tuple(s["watts"]))
+                self.status.set_text(s["message"] or "  •  ".join(parts))
+        except (ValueError, KeyError):
+            self.status.set_text("Boost is not set up: " + (error or "no answer from the helper"))
+        self.busy = False
+        return True
+
+    def run_test(self, button):
+        button.set_sensitive(False)
+        button.set_label("Testing…")
+
+        def work():
+            try:
+                text = "Write %d MB/s  •  Read %d MB/s" % speed_test()
+            except OSError as error:
+                text = "Test failed: %s" % error
+            GLib.idle_add(lambda: (button.set_label(text), button.set_sensitive(True)) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+
+if __name__ == "__main__":
+    style = Gtk.CssProvider()
+    style.load_from_data((GLASS["css"]() + CSS).encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+    GLib.set_prgname("nival-boost")
+    window = Boost()
+    window.connect("destroy", Gtk.main_quit)
+    window.show_all()
+    Gtk.main()
