@@ -10,7 +10,7 @@ The ISO also starts a live session, so you can try it first.
 |---|---|
 | ISO download | 2.1 GB |
 | Installed system | about 3.8 GB (before your own apps and files) |
-| Memory at idle | about 500 MB (measured in a virtual machine, live session) |
+| Memory at idle | about 450 MB |
 
 ## Games
 
