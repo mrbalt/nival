@@ -106,16 +106,31 @@ def benchmark(seconds, stop):
     return sum(done) / (time.monotonic() - start)
 
 
-def best_of(results):
-    """The lowest power limit that still gives 95% of the best speed. results: [(watts, speed, temp)]."""
+def verdict(results, stock):
+    """results: [(watts, speed, temp, drawn W or None)], lowest limit first.
+    Returns (row to use, or None to leave the PC alone, why)."""
+    # more power can never really be slower: if it looks that way, something else was using the processor
+    if any(low[1] > high[1] * 1.07 for i, low in enumerate(results) for high in results[i + 1:]):
+        return None, "The results were uneven (something else was busy), so nothing was changed. Close apps and try again."
+    base = next((r for r in results if r[0] == stock), None)
+    if base is None:
+        return None, "The test stopped before reaching the normal setting, so nothing was changed."
     top = max(r[1] for r in results)
-    return min((r for r in results if r[1] >= top * 0.95), key=lambda r: r[0])
+    if top >= base[1] * 1.05:
+        best = min((r for r in results if r[1] >= top * 0.95), key=lambda r: r[0])
+        return best, "%d%% faster than normal." % round((best[1] / base[1] - 1) * 100)
+    for r in results:          # no faster: is there a lower limit that loses nothing and really draws less?
+        if r[0] < stock and r[1] >= base[1] * 0.97 and r[3] and base[3] and r[3] <= base[3] * 0.9:
+            return r, "Same speed as normal with less power."
+    drawn = max((r[3] for r in results if r[3]), default=0)
+    return None, ("The power limit made no real difference: this test drew at most %g W. Left at normal. "
+                  "On battery the PC often holds itself back; try on the charger." % drawn)
 
 
 class AutoTune:
     """Tries several power limits, measures each, keeps the most efficient one."""
 
-    def __init__(self, knobs, limit, say, stop, run=None, bench=benchmark, warm=8, measure=12):
+    def __init__(self, knobs, limit, say, stop, run=None, bench=benchmark, warm=15, measure=15):
         self.knobs, self.limit, self.say, self.stop = knobs, limit, say, stop
         self.run, self.bench, self.warm, self.measure = run or helper, bench, warm, measure
 
@@ -148,20 +163,29 @@ class AutoTune:
             for n, watts in enumerate(steps):
                 self.say("Step %d of %d: trying %d W…" % (n + 1, len(steps), watts))
                 self.limits(watts, watts)
+                if "mode" in self.knobs:        # otherwise "save power" holds the speed down and hides the limit
+                    self.set("mode", 2)
                 self.bench(self.warm, self.stop)
-                speed = self.bench(self.measure, self.stop)
-                s = self.status()
+                parts, drawn = [], []
+                for _ in range(3):              # the middle of three short measurements ignores a passing hiccup
+                    parts.append(self.bench(self.measure / 3, self.stop))
+                    s = self.status()
+                    if s.get("info", {}).get("watts") is not None:
+                        drawn.append(s["info"]["watts"])
+                speed = sorted(parts)[1]
                 if self.stop.is_set():
                     raise RuntimeError("cancelled")
                 if s["message"]:
                     raise RuntimeError(s["message"])
-                results.append((watts, speed, s["temp"]))
+                temp = None if s["temp"] is None else round(s["temp"])
+                results.append((watts, speed, temp, max(drawn) if drawn else None))
                 if s["temp"] is None or s["temp"] >= self.limit - 3:
                     break                   # going higher would only hit the heat limit
-            best = best_of(results)
+            best, why = verdict(results, self.knobs["pl1"]["stock"])
             self.run("preset", "normal")
-            self.limits(best[0], max(best[0], self.knobs["pl2"]["stock"]))
-            return results, best
+            if best:
+                self.limits(best[0], max(best[0], self.knobs["pl2"]["stock"]))
+            return results, best, why
         except Exception:
             self.run("preset", "normal")        # never leave a half-finished experiment switched on
             raise
@@ -273,7 +297,7 @@ class Boost(Gtk.Window):
         self.label(self.pages["cpu"], "Power limits and speed preference come from this PC's own firmware. "
                                       "Clock multipliers and voltages are never touched.")
         self.head(self.pages["cpu"], "Auto-tune")
-        self.label(self.pages["cpu"], "Runs the processor hard for about two minutes at several power limits and keeps "
+        self.label(self.pages["cpu"], "Runs the processor hard for about three minutes at several power limits and keeps "
                                       "the lowest one that is nearly as fast as the best. Voltage is not changed. "
                                       "Close games first; a charger is best.")
         self.tune_button = Gtk.Button(label="Start auto-tune")
@@ -531,9 +555,11 @@ class Boost(Gtk.Window):
 
         def work():
             try:
-                results, best = tune.go()
-                rows = ["%s %d W:  %d MB/s,  %s °C" % ("→" if r == best else "   ", *r) for r in results]
-                say("\n".join(rows) + "\n\nSet to %d W. It resets on restart." % best[0])
+                results, best, why = tune.go()
+                rows = ["%s %d W limit:  %d MB/s,  drew %s W,  %s °C" %
+                        ("→" if r == best else "   ", r[0], r[1], "?" if r[3] is None else "%g" % r[3], r[2]) for r in results]
+                end = "Set to %d W. It resets on restart.  " % best[0] if best else ""
+                say("\n".join(rows) + "\n\n" + end + why)
             except Exception as error:
                 say("Auto-tune stopped: %s. Everything is back to normal." % error)
             GLib.idle_add(lambda: (setattr(self, "tuning", None), button.set_label("Start auto-tune"), self.refresh()) and False)
