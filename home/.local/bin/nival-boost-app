@@ -109,6 +109,10 @@ def benchmark(seconds, stop):
 def verdict(results, stock):
     """results: [(watts, speed, temp, drawn W or None)], lowest limit first.
     Returns (row to use, or None to leave the PC alone, why)."""
+    drawn = max((r[3] for r in results if r[3]), default=None)
+    if drawn is not None and drawn < results[0][0] * 0.85:
+        return None, ("Nothing to tune: under full test load the processor drew only %g W, less than even the lowest "
+                      "limit (%d W). The power limit is not what holds it back. Left at normal." % (drawn, results[0][0]))
     # more power can never really be slower: if it looks that way, something else was using the processor
     if any(low[1] > high[1] * 1.07 for i, low in enumerate(results) for high in results[i + 1:]):
         return None, "The results were uneven (something else was busy), so nothing was changed. Close apps and try again."
@@ -122,9 +126,7 @@ def verdict(results, stock):
     for r in results:          # no faster: is there a lower limit that loses nothing and really draws less?
         if r[0] < stock and r[1] >= base[1] * 0.97 and r[3] and base[3] and r[3] <= base[3] * 0.9:
             return r, "Same speed as normal with less power."
-    drawn = max((r[3] for r in results if r[3]), default=0)
-    return None, ("The power limit made no real difference: this test drew at most %g W. Left at normal. "
-                  "On battery the PC often holds itself back; try on the charger." % drawn)
+    return None, "The power limit made no real difference. Left at normal."
 
 
 class AutoTune:
@@ -150,6 +152,22 @@ class AutoTune:
         low, high, n = max(k["min"], k["stock"] * 3 // 4), k["max"], 5
         return sorted({low + (high - low) * i // (n - 1) for i in range(n)} | {k["stock"]})
 
+    def measure_part(self, parts):
+        """One measurement, reading the power half way through, while the processor is still busy."""
+        seconds, seen = self.measure / 3, {}
+
+        def look():
+            time.sleep(seconds / 2)
+            try:
+                seen.update(self.status())
+            except (RuntimeError, ValueError):
+                pass
+        reader = threading.Thread(target=look)
+        reader.start()
+        parts.append(self.bench(seconds, self.stop))
+        reader.join()
+        return seen
+
     def limits(self, watts, burst):
         k = self.knobs["pl2"]
         self.set("pl2", max(k["min"], min(k["max"], burst)))
@@ -168,8 +186,7 @@ class AutoTune:
                 self.bench(self.warm, self.stop)
                 parts, drawn = [], []
                 for _ in range(3):              # the middle of three short measurements ignores a passing hiccup
-                    parts.append(self.bench(self.measure / 3, self.stop))
-                    s = self.status()
+                    s = self.measure_part(parts)
                     if s.get("info", {}).get("watts") is not None:
                         drawn.append(s["info"]["watts"])
                 speed = sorted(parts)[1]
