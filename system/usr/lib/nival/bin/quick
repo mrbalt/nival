@@ -1,0 +1,106 @@
+#!/bin/sh
+# Quick settings pop-up (the arrow in the dock)
+M="$HOME/.config/modern"
+pkill -x rofi && exit 0
+# every status check gets at most 3 seconds: a stuck one must never hold up the menu
+t() { timeout 3 "$@"; }
+live() { [ "$(cat /run/nival/mode 2>/dev/null)" = live ]; }
+menu() { # title; choices on stdin
+    rofi -dmenu -i -dpi 126 -p "" -show-icons -no-custom -theme-str "window { location: south; anchor: south; x-offset: 0; y-offset: -80px; width: 760px; } listview { columns: $2; lines: $3; fixed-height: false; } inputbar { enabled: false; } mainbox { children: [ message, listview ]; } textbox { text-color: #ffffff; }" -mesg "$1"
+}
+row() { printf '%s\0icon\037%s\n' "$1" "$2"; }
+shown() { ! grep -qx "$1" "$M/quick-hidden" 2>/dev/null; }
+
+vol() { t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{ if (/MUTED/) print "muted"; else printf "%d%%", $2 * 100 }'; }
+battery() {
+    for b in /sys/class/power_supply/BAT*; do [ -r "$b/capacity" ] && { echo "$(cat "$b/capacity")% $(cat "$b/status")"; return; }; done
+    echo "none (VM)"
+}
+net() {
+    w=$(command -v nmcli >/dev/null && t nmcli -t -f TYPE,STATE,CONNECTION dev 2>/dev/null | awk -F: '$1 == "wifi" && $2 == "connected" { print "Wi-Fi " $3; exit }')
+    [ -n "$w" ] && { echo "$w"; return; }
+    ip -4 -o addr show scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print "wired " $4; f = 1; exit } END { if (!f) print "offline" }'
+}
+bt() { ls /sys/class/bluetooth/hci* >/dev/null 2>&1 || { echo "no adapter"; return; }
+       command -v bluetoothctl >/dev/null && t bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && echo on || echo off; }
+trashn() { ls -A "$HOME/.local/share/Trash/files" 2>/dev/null | wc -l; }
+
+# build the list first, then open the menu: the menu takes the keyboard and mouse as soon as it
+# starts, so it must not wait on the checks below (that looked like the whole PC freezing)
+rows=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/quick.XXXXXX")
+{
+    live             && row "Install Nival" system-software-install
+    live             && row "Wi-Fi" network-wireless
+    shown Volume     && row "Volume: $(vol)" audio-volume-high
+    shown Network    && row "Network: $(net)" network-wired
+    row "Sign in to Wi-Fi" network-wireless-hotspot
+    row "Network check (saves a report)" network-error
+    shown Battery    && row "Battery: $(battery)" battery
+    shown Bluetooth  && row "Bluetooth: $(bt)" bluetooth
+    shown Brightness && row "Brightness" display-brightness
+    shown Display    && row "Display" video-display
+    shown Keyboard   && row "Keyboard: $(t setxkbmap -query | awk '/^layout/{print $2}')" input-keyboard
+    shown Clipboard  && row "Clipboard" edit-paste
+    shown Trash      && row "Trash: $(trashn) items" user-trash
+    shown Disks      && row "Disk: $(t df -h / | awk 'NR==2{print $4}') free" drive-harddisk
+    shown Notifications && row "Notifications: $(t dunstctl is-paused 2>/dev/null | sed 's/true/off (Do Not Disturb)/; s/false/on/')" notifications
+    shown Updates    && row "Updates" system-software-update
+    shown Screenshot && row "Screenshot" applets-screenshooter
+    row "System summary" utilities-system-monitor
+    row "Settings" preferences-system
+    row "Power" system-shutdown
+} > "$rows"
+c=$(menu "Quick settings" 2 10 < "$rows"); rm -f "$rows"
+
+case $c in
+    "Install Nival") exec doas /usr/lib/nival/nival-installer.py ;;
+    Wi-Fi) exec "/usr/lib/nival/bin/wifi" ;;
+    "Sign in to Wi-Fi") exec "/usr/lib/nival/bin/portal" ;;
+    "Network check"*) exec "/usr/lib/nival/bin/netcheck" ;;
+    Volume*) a=$(printf 'Louder\nQuieter\nMute / unmute\nMixer\n' | menu "Volume: $(vol)" 1 4)
+        case $a in
+            Louder) wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+; exec "$0" ;;
+            Quieter) wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-; exec "$0" ;;
+            Mute*) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; exec "$0" ;;
+            Mixer) exec pavucontrol ;;
+        esac ;;
+    Bluetooth*) if ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && command -v blueman-manager >/dev/null; then blueman-manager &
+                else yad --title=Bluetooth --center --width=420 --text="No Bluetooth adapter found." --button=Close; fi ;;
+    Network*) if command -v nm-connection-editor >/dev/null && ls -d /sys/class/net/*/wireless >/dev/null 2>&1; then "/usr/lib/nival/bin/wifi"
+              else { ip -br addr; echo; echo "No Wi-Fi card found. In a VM, your main computer handles Wi-Fi."; } | yad --title=Network --center --width=560 --height=240 --text-info --button=Close; fi ;;
+    Battery*) exec "/usr/lib/nival/bin/settings" battery ;;
+    Brightness) a=$(printf '100%%\n85%%\n70%%\n55%%\n40%%\n' | menu "Brightness (dims the picture)" 5 1)
+        [ -n "$a" ] && xrandr --output "$(xrandr | awk '/ connected/ { print $1; exit }')" --brightness "$(awk -v p="${a%\%}" 'BEGIN { print p / 100 }')" ;;
+    Display) exec "/usr/lib/nival/bin/settings-appearance" ;;
+    Keyboard*) exec "/usr/lib/nival/bin/settings" keyboard ;;
+    Clipboard) a=$(printf 'Show\nClear\n' | menu "Clipboard" 2 1)
+        case $a in
+            Show) xclip -o -selection clipboard 2>/dev/null | head -c 20000 | yad --title=Clipboard --center --width=560 --height=300 --text-info --wrap --button=Close ;;
+            Clear) printf '' | xclip -selection clipboard ;;
+        esac ;;
+    Trash*) a=$(printf 'Open\nEmpty trash\n' | menu "Trash: $(trashn) items" 2 1)
+        case $a in
+            Open) exec pcmanfm trash:/// ;;
+            Empty*) yad --center --title=Trash --text="Permanently delete everything in the trash?" --button=Cancel:1 --button=Delete:0 &&
+                    rm -rf -- "$HOME/.local/share/Trash/files" "$HOME/.local/share/Trash/info" ;;
+        esac ;;
+    Disk*) df -h | yad --title=Disks --center --width=640 --height=300 --text-info --button=Close ;;
+    Notifications*) dunstctl set-paused toggle ;;
+    Updates) exec kitty --title Updates sh -c 'doas apk update && doas apk upgrade -i; echo; echo Press Enter to close; read x' ;;
+    Screenshot) a=$(printf 'Screenshot: select an area\nScreenshot: whole screen\nRecord screen\nRecord screen with sound\nStop recording\n' | menu "Capture" 1 5)
+        case $a in
+            *area*) sleep 0.5; exec "/usr/lib/nival/bin/shot" area ;;
+            *whole*) sleep 0.8; exec "/usr/lib/nival/bin/shot" ;;
+            "Record screen with sound") exec "/usr/lib/nival/bin/record" sound ;;
+            "Record screen"|"Stop recording") exec "/usr/lib/nival/bin/record" ;;
+        esac ;;
+    System*) exec "/usr/lib/nival/bin/sysinfo" ;;
+    Settings) exec "/usr/lib/nival/bin/settings" ;;
+    Power) a=$(printf 'Lock\nLog out\nRestart\nShut down\n' | menu "Power" 4 1)
+        case $a in
+            Lock) exec "$HOME/.local/bin/nival-lock" ;;
+            "Log out") jwm -exit ;;
+            Restart) exec kitty --title Restart sh -c 'doas reboot || read x' ;;
+            "Shut down") exec kitty --title "Shut down" sh -c 'doas poweroff || read x' ;;
+        esac ;;
+esac

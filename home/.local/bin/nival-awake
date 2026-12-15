@@ -1,0 +1,24 @@
+#!/bin/sh
+# No auto-lock or screen blanking while something is playing or the window in front is full screen.
+watching() {
+    # a sound stream that is not paused (the speaker and mic filters do not count)
+    LC_ALL=C pactl list sink-inputs 2>/dev/null | awk '
+        /^Sink Input/ { if (live && !filter) found = 1; live = filter = 0 }
+        /Corked: no/ { live = 1 }
+        /node.name = "(effect_|filter)/ { filter = 1 }
+        END { if (live && !filter) found = 1; exit !found }' && return 0
+    w=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | grep -o '0x[0-9a-f]*' | head -1)
+    [ -n "$w" ] && xprop -id "$w" _NET_WM_STATE 2>/dev/null | grep -q FULLSCREEN
+}
+[ "$1" = check ] && { watching && echo watching || echo idle; exit; }
+# "xautolock -enable" restarts the countdown, so only say it once, after something stops playing
+held=1
+while :; do
+    if watching; then
+        xautolock -disable 2>/dev/null; xset s reset
+        held=1
+    elif [ "$held" = 1 ]; then
+        xautolock -enable 2>/dev/null && held=0
+    fi
+    sleep 20
+done

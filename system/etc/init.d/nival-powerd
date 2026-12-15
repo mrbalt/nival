@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Nival power modes"
+command=/usr/local/sbin/nival-powerd
+command_args="/home/nival"
+command_background=yes
+pidfile=/run/nival-powerd.pid
+depend() { after local tlp; }

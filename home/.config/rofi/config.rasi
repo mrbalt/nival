@@ -1,0 +1,19 @@
+configuration { show-icons: true; hover-select: true; icon-theme: "Papirus-Dark"; font: "Inter 11"; display-drun: ""; drun-display-format: "{name}"; }
+configuration {
+  me-select-entry: "MouseMiddle";
+  me-accept-entry: "MousePrimary";
+}
+* { background-color: transparent; text-color: #e6e9ef; }
+window { location: southwest; anchor: southwest; x-offset: 8px; y-offset: -80px; width: 760px; transparency: "real"; background-color: #000000a6; border: 1px; border-color: #ffffff66; border-radius: 34px; padding: 18px; }
+inputbar { background-color: #ffffff16; border-radius: 24px; padding: 12px; children: [ entry ]; }
+entry { placeholder: "Search…"; placeholder-color: #8a91a3; }
+listview { lines: 9; spacing: 4px; margin: 14px 0 0 0; fixed-height: true; scrollbar: false; border: 0; }
+element, element normal.normal, element alternate.normal, element normal.active, element alternate.active { background-color: transparent; text-color: #e6e9ef; padding: 10px; spacing: 14px; }
+element selected.normal, element selected.active { background-color: #ffffff1c; border-radius: 22px; text-color: #ffffff; }
+element-icon { size: 40px; background-color: transparent; }
+element-text { background-color: transparent; text-color: inherit; vertical-align: 0.5; }
+
+/* glass tiles */
+element, element normal.normal, element alternate.normal, element normal.active, element alternate.active { background-color: #ffffff0d; border: 1px; border-color: #ffffff24; border-radius: 22px; }
+element selected.normal, element selected.active { background-color: #ffffff2b; border: 1px; border-color: #ffffff77; border-radius: 22px; }
+listview { spacing: 7px; }

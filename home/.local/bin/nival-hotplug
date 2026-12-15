@@ -1,0 +1,15 @@
+#!/bin/sh
+# Turn screens on (or off) by themselves when a cable is plugged in or pulled out.
+state() { cat /sys/class/drm/card*-*/status 2>/dev/null | tr '\n' ' '; }
+F="${XDG_RUNTIME_DIR:-/tmp}/nival-hotplug.fifo"; [ -p "$F" ] || mkfifo "$F"
+"$HOME/.local/bin/nival-monitors" apply
+    "$HOME/.local/bin/nival-touch" map
+old=$(state)
+while :; do
+    read -t 3 _ <> "$F"
+    new=$(state); [ "$new" = "$old" ] && continue
+    old=$new
+    "$HOME/.local/bin/nival-monitors" apply
+    "$HOME/.local/bin/nival-touch" map
+    "$HOME/.local/bin/nival-dock-restart"
+done

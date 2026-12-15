@@ -1,0 +1,16 @@
+#!/bin/sh
+# Called by super-tap on every right-button press: opens the dock menu if the click is on the dock,
+# or pins/unpins the hovered row if the app menu is open.
+# ignore duplicate events for the same click
+echo "$(date +%T) rclick called" >> $HOME/.cache/rclick.log
+L="${XDG_RUNTIME_DIR:-/tmp}/dock-rclick.t"; now=$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)
+[ -f "$L" ] && [ $(( now - $(cat "$L") )) -lt 500 ] && exit 0
+echo "$now" > "$L"
+eval "$(xdotool getmouselocation --shell)"; mx=$X; my=$Y
+if [ -e "${XDG_RUNTIME_DIR:-/tmp}/appmenu.open" ]; then xdotool key --clearmodifiers alt+p; exit 0; fi
+w=$(xdotool search --onlyvisible --class tint2 2>/dev/null | head -1); [ -n "$w" ] || exit 0
+eval "$(xdotool getwindowgeometry --shell "$w" | sed 's/^/D/')"
+[ "$mx" -ge "$DX" ] && [ "$mx" -le $((DX + DWIDTH)) ] && [ "$my" -ge "$DY" ] || exit 0
+pkill -x rofi
+echo "$(date +%T) opening menu $mx" >> $HOME/.cache/rclick.log
+exec "/usr/lib/nival/bin/dock-menu" $(( (mx - DX - 14) / 48 + 1 ))

@@ -1,0 +1,89 @@
+#!/bin/sh
+# Drag pinned dock icons to reorder them, drag the clock or a group to move it, and show "Opening..." while an app starts
+CONF="$HOME/.config/modern/plasma.tint2rc"
+
+move() { # from to
+    awk -v from="$1" -v to="$2" '
+        NR == FNR { if (/^launcher_item_app/) item[++n] = $0; next }
+        /^launcher_item_app/ {
+            if (!done) {
+                m = item[from]; k = 0
+                for (i = 1; i <= n; i++) if (i != from) rest[++k] = item[i]
+                j = 0
+                for (i = 1; i <= n; i++) print (i == to ? m : rest[++j])
+                done = 1
+            }
+            next
+        }
+        { print }' "$CONF" "$CONF" > "$CONF.new" && cat "$CONF.new" > "$CONF" && rm "$CONF.new"
+    pkill -x tint2   # dock-fit restarts it with the new order
+}
+count() { xprop -root _NET_CLIENT_LIST | grep -o '0x' | wc -l; }
+opening() {
+    app=$(grep '^launcher_item_app' "$CONF" | sed -n "$1p" | sed 's/.*= *//')
+    case $app in *quick.desktop|*apps.desktop) return ;; esac
+    name=$(sed -n 's/^Name=//p' "$app" | head -1); before=$(count)
+    yad --class=dockpreview --text="  ⏳  Opening $name…  " --no-buttons --undecorated --skip-taskbar --on-top --no-focus --center --timeout=8 >/dev/null 2>&1 &
+    p=$!; i=0
+    while [ $i -lt 32 ] && [ "$(count)" -le $((before + 1)) ]; do
+        sleep 0.25; i=$((i + 1))
+    done
+    kill $p 2>/dev/null
+}
+
+# The dock has three groups in the order panel_items gives: L pinned icons, T open windows, C clock
+layout() { # sets DX DY DW DH and where each group starts (LX TX CX) and how wide it is
+    w=$(xdotool search --onlyvisible --class tint2 2>/dev/null | head -1)
+    [ -n "$w" ] || return 1
+    eval "$(xdotool getwindowgeometry --shell "$w" | sed 's/^/D/')"
+    DW=$DWIDTH DH=$DHEIGHT pins=$(grep -c '^launcher_item_app' "$CONF")
+    wins=$(((DW - 416) / 60)); LW=$((pins * 48)) TW=$((wins * 50)); CW=$((DW - 28 - LW - TW))
+    x=14
+    for g in $(sed -n 's/^panel_items = //p' "$CONF" | sed 's/./& /g'); do
+        case $g in L) LX=$x; x=$((x + LW)) ;; T) TX=$x; x=$((x + TW)) ;; C) CX=$x; x=$((x + CW)) ;; esac
+    done
+}
+where() { # what is under the mouse: "L n" pinned icon, "T n" open window, "C 1" clock, or nothing
+    eval "$(xdotool getmouselocation --shell)"; mx=$X my=$Y
+    layout || return
+    [ "$mx" -ge "$DX" ] && [ "$mx" -le $((DX + DW)) ] && [ "$my" -ge "$DY" ] && [ "$my" -le $((DY + DH + 10)) ] || return
+    x=$((mx - DX))
+    if [ $x -ge $LX ] && [ $x -lt $((LX + LW)) ]; then echo "L $(((x - LX) / 48 + 1))"
+    elif [ $x -ge $TX ] && [ $x -lt $((TX + TW)) ]; then echo "T $(((x - TX) / 50 + 1))"
+    elif [ $x -ge $CX ] && [ $x -lt $((CX + CW)) ]; then echo "C 1"; fi
+}
+movegroup() { # put group $1 where group $2 is
+    order=$(sed -n 's/^panel_items = //p' "$CONF")
+    new=$(echo "$order" | awk -v a="$1" -v b="$2" '{
+        from = index($0, a); to = index($0, b); rest = substr($0, 1, from - 1) substr($0, from + 1)
+        at = index(rest, b)
+        if (from < to) print substr(rest, 1, at) a substr(rest, at + 1)
+        else print substr(rest, 1, at - 1) a substr(rest, at) }')
+    sed "s/^panel_items = .*/panel_items = $new/" "$CONF" > "$CONF.new" && cat "$CONF.new" > "$CONF" && rm "$CONF.new"
+    pkill -x tint2
+}
+taskclick() { # toggle the $1-th open window: restore if minimized, minimize if focused, else raise
+    id=$(for c in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+        case $(xprop -id "$c" WM_CLASS _NET_WM_WINDOW_TYPE _NET_WM_STATE) in *TYPE_DOCK*|*SKIP_TASKBAR*|*dockpreview*) ;; *) echo "$c" ;; esac
+    done | sed -n "${1}p")
+    [ -n "$id" ] || return
+    if xprop -id "$id" _NET_WM_STATE | grep -q HIDDEN; then xdotool windowactivate "$id"
+    elif [ "$(xdotool getactivewindow 2>/dev/null)" = "$((id))" ]; then xdotool windowminimize "$id"
+    else xdotool windowactivate "$id"; fi
+}
+from=
+# event-driven: wakes only on left-button press/release, sleeps the rest of the time
+nival-events -b | while read -r ev btn x y; do
+    [ "$btn" = 1 ] || continue
+    if [ "$ev" = bp ]; then
+        from=$(where)
+    elif [ "$ev" = br ] && [ -n "$from" ]; then
+        to=$(where); a=${from%% *} i=${from##* } b=${to%% *} j=${to##* }
+        from=
+        [ -n "$to" ] || continue
+        if [ "$a" != "$b" ]; then movegroup "$a" "$b"             # dragged one group onto another
+        elif [ "$i" = "$j" ]; then
+            case $a in L) opening "$i" & ;; T) taskclick "$i" ;; esac
+        elif [ "$a" = L ]; then move "$i" "$j"; fi
+    fi
+done

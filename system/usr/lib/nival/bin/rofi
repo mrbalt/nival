@@ -1,0 +1,24 @@
+#!/bin/sh
+# Safety net for the dock menus. rofi takes the keyboard and mouse the moment it starts; if its
+# window then never shows up (a slow USB stick, a stuck helper), the desktop looks frozen even
+# though the clock keeps going. Give it 8 seconds to appear, otherwise close it and hand input back.
+# Everything else (arguments, input, output, exit code) passes straight through to the real rofi.
+# (a background job would get /dev/null as input, so hand it ours through fd 3)
+exec 3<&0
+/usr/bin/rofi "$@" <&3 3<&- &
+pid=$!
+exec 3<&-
+(
+	i=0
+	while kill -0 "$pid" 2>/dev/null; do
+		xdotool search --onlyvisible --classname rofi >/dev/null 2>&1 && exit 0
+		i=$((i + 1))
+		if [ "$i" -ge 80 ]; then
+			kill "$pid" 2>/dev/null
+			notify-send -u low "Menu took too long" "Closed it so the desktop stays usable. Try again." 2>/dev/null
+			exit 0
+		fi
+		sleep 0.1
+	done
+) >/dev/null 2>&1 &
+wait "$pid"

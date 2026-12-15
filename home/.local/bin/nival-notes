@@ -1,0 +1,9 @@
+#!/bin/sh
+# Notepad: one note, kept in ~/Documents/Notes.txt
+F="$HOME/Documents/Notes.txt"
+mkdir -p "$HOME/Documents"
+[ -f "$F" ] || : > "$F"
+T=$(mktemp "$F.XXXXXX") || exit 1
+if NIVAL_OWN_WINDOW=1 "$HOME/.local/lib/nival-glass/yad" --title=Notes --width=640 --height=520 \
+     --text-info --editable --filename="$F" --button=Close:1 --button=Save:0 > "$T"
+then mv "$T" "$F"; else rm -f "$T"; fi

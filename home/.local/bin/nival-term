@@ -1,0 +1,6 @@
+#!/bin/sh
+# All Alacritty windows share one process, so extra windows cost little memory.
+sock="${XDG_RUNTIME_DIR:-/tmp}/alacritty-nival.sock"
+[ -S "$sock" ] && alacritty msg --socket "$sock" create-window --working-directory "$PWD" "$@" 2>/dev/null && exit
+rm -f "$sock"
+exec alacritty --socket "$sock" "$@"

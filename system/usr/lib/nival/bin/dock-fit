@@ -1,0 +1,26 @@
+#!/bin/sh
+# Keep the dock sized to its contents, and restart it if it ever dies.
+# A fixed width per start keeps the see-through background lined up.
+cfg="$HOME/.config/modern/plasma.tint2rc"
+run="${XDG_RUNTIME_DIR:-/tmp}/dock.tint2rc"
+log="${XDG_RUNTIME_DIR:-/tmp}/dock.log"
+last= pid=
+{ echo start; nival-events -w -t 1000; } | while read -r ev; do
+    # ticks only check that the dock is alive; window changes recount the icons
+    [ "$ev" = t ] && kill -0 "$pid" 2>/dev/null && continue
+    n=0
+    for id in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+        xprop -id "$id" WM_CLASS _NET_WM_WINDOW_TYPE _NET_WM_STATE 2>/dev/null | grep -qE 'TYPE_DOCK|SKIP_TASKBAR|dockpreview' || n=$((n + 1))
+    done
+    w=$((416 + n * 60))
+    if [ "$w" != "$last" ] || ! kill -0 "$pid" 2>/dev/null; then
+        [ "$w" = "$last" ] && echo "$(date +%T) dock died, restarting" >>"$log"
+        last=$w
+        sed "s/^panel_size = .*/panel_size = $w 58/" "$cfg" > "$run"
+        echo "panel_monitor = primary" >> "$run"
+        if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
+        pkill -x tint2 && sleep 0.3   # never two docks
+        LD_PRELOAD="$NIVAL_LD_PRELOAD" tint2 -c "$run" >>"$log" 2>&1 &   # apps opened from the dock get the fast allocator
+        pid=$!
+    fi
+done

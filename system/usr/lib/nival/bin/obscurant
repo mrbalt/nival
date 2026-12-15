@@ -1,0 +1,19 @@
+#!/bin/sh
+# On weak PCs (lite mode), Obscurant uses fewer background processes and unloads idle tabs sooner.
+P=$(ls -d "$HOME"/.var/app/org.nival.Obscurant/config/mozilla/obscurant/*.default* 2>/dev/null | head -1)
+if [ -n "$P" ]; then
+    U="$P/user.js"; touch "$U"; sed -i '/nival-lite/d' "$U"
+    if grep -q "^lite" /run/nival-perf 2>/dev/null; then
+        cat >> "$U" <<'J'
+user_pref("dom.ipc.processCount", 2); // nival-lite
+user_pref("dom.ipc.processCount.webIsolated", 1); // nival-lite
+user_pref("browser.tabs.unloadOnLowMemory", true); // nival-lite
+user_pref("browser.sessionstore.interval", 60000); // nival-lite
+J
+    fi
+fi
+if ! flatpak info org.nival.Obscurant >/dev/null 2>&1; then
+    notify-send -i /usr/share/nival/obscurant.png "Obscurant is still being set up" "It downloads once, after your first login. You'll get a note when it's ready."
+    exit 1
+fi
+exec flatpak run org.nival.Obscurant "$@"

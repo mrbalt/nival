@@ -1,0 +1,39 @@
+#!/bin/sh
+# Right-click menu for the dock. Argument: icon position counted from the left (1..)
+CONF="$HOME/.config/modern/plasma.tint2rc"
+n=$(grep -c '^launcher_item_app' "$CONF"); i=$1
+pick() { rofi -dmenu -i -no-custom -dpi 126 -font "Inter 10" -p "" -theme-str "window { location: south; anchor: south; x-offset: 0; y-offset: -76px; width: 250px; } window { padding: 8px; border-radius: 16px; } element { padding: 5px 10px; } message { padding: 2px 8px; } textbox { text-color: #8a91a3; } listview { columns: 1; lines: $2; fixed-height: false; } inputbar { enabled: false; } mainbox { children: [ message, listview ]; }" -mesg "$1"; }
+save() { cat > "$CONF.new" && cat "$CONF.new" > "$CONF" && rm "$CONF.new" && pkill -x tint2; }
+swap() {
+    awk -v a="$1" -v b="$2" 'NR == FNR { if (/^launcher_item_app/) item[++n] = $0; next }
+        /^launcher_item_app/ { k++; print item[k == a ? b : k == b ? a : k]; next } { print }' "$CONF" "$CONF" | save
+}
+add() {
+    # list the apps first: the menu grabs keyboard and mouse as soon as it starts
+    list=$(for f in /usr/share/applications/*.desktop "$HOME"/.local/share/applications/*.desktop; do
+            grep -q '^NoDisplay=true' "$f" || echo "$(sed -n 's/^Name=//p' "$f" | head -1)  |  $f"
+        done | sort -u)
+    f=$(printf '%s\n' "$list" | pick "Add to dock" 10) || return
+    [ -n "$f" ] && awk -v new="launcher_item_app = ${f##*|  }" -v last="$n" '{ print } /^launcher_item_app/ && ++k == last { print new }' "$CONF" | save
+}
+if [ "$i" -ge 1 ] && [ "$i" -le "$n" ]; then
+    app=$(grep '^launcher_item_app' "$CONF" | sed -n "${i}p" | sed 's/.*= *//')
+    case $(printf 'Move left\nMove right\nRemove from dock\nAdd an app\nDock settings\n' | pick "$(sed -n 's/^Name=//p' "$app" | head -1)" 5) in
+        "Move left") [ "$i" -gt 1 ] && swap "$i" $((i - 1)) ;;
+        "Move right") [ "$i" -lt "$n" ] && swap "$i" $((i + 1)) ;;
+        Remove*) awk -v d="$i" '/^launcher_item_app/ && ++k == d { next } { print }' "$CONF" | save ;;
+        Add*) add ;;
+        Dock*) exec "/usr/lib/nival/bin/settings" ;;
+    esac
+else
+    win=
+    [ "$i" -gt "$n" ] && win=$(for id in $(timeout 3 xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+        case $(timeout 3 xprop -id "$id" WM_CLASS _NET_WM_WINDOW_TYPE _NET_WM_STATE) in *TYPE_DOCK*|*SKIP_TASKBAR*|*dockpreview*) ;; *) echo "$id" ;; esac
+    done | sed -n "$((i - n))p")
+    case $( { [ -n "$win" ] && echo "Close window"; printf 'Add an app\nTask Manager\nDock settings\n'; } | pick Dock 4) in
+        Close*) xdotool windowclose "$win" 2>/dev/null ;;
+        Add*) add ;;
+        Task*) exec mate-system-monitor ;;
+        Dock*) exec "/usr/lib/nival/bin/settings" ;;
+    esac
+fi

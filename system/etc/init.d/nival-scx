@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Loads a sched-ext CPU scheduler at boot (only on kernels with sched-ext, like linux-nival).
+# Choose it in /etc/conf.d/nival-scx or in Settings > Performance.
+description="Nival sched-ext scheduler"
+SCHEDULER=${SCHEDULER:-off}
+command="/usr/bin/$SCHEDULER"
+command_args="${SCX_FLAGS:-}"
+supervisor=supervise-daemon
+respawn_max=3
+respawn_period=60
+output_log=/var/log/nival-scx.log
+error_log=/var/log/nival-scx.log
+depend() { need localmount; after nival-perf; }
+start_pre() {
+    [ "$SCHEDULER" != off ] || { einfo "sched-ext scheduler is off (plain BORE)"; return 1; }
+    [ -d /sys/kernel/sched_ext ] || { einfo "this kernel has no sched-ext, skipping"; return 1; }
+    [ -x "$command" ] || { eerror "$command not found"; return 1; }
+}

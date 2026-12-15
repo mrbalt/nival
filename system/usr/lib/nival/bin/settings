@@ -1,0 +1,177 @@
+#!/bin/sh
+# Settings hub
+M="$HOME/.config/modern"; S="$M/session.sh"; T="$M/plasma.tint2rc"
+term() { kitty --title "$1" sh -c "$2; echo; echo 'Press Enter to close'; read x"; }
+info() { yad --title="$1" --center --width=620 --height=440 --text-info --button=Close:0; }
+save() { sed -i "/# $1\$/d" "$S"; echo "$2 # $1" >> "$S"; eval "$2"; }
+form() { t=$1; shift; yad --title="$t" --center --width=460 --form --separator='|' "$@" --button=Cancel:1 --button=Apply:0; }
+
+mouse() {
+    r=$(form "Mouse and keyboard" --field="Pointer speed (1-8):NUM" "2!1..8!1" \
+        --field="Key repeat delay (ms):NUM" "400!150..1000!50" --field="Key repeat rate:NUM" "30!10..60!5" \
+        --field="Keyboard layout:CB" "us!gb!de!fr!es!it!br!latam!se!no!pl!ru") || return
+    IFS='|' read -r sp delay rate layout _ <<EOT
+$r
+EOT
+    save mouse "xset m ${sp%.*}/1 4"; save repeat "xset r rate ${delay%.*} ${rate%.*}"; save layout "setxkbmap $layout"
+}
+batterypage() {
+    [ -x "$HOME/.local/bin/nival-battery" ] && exec "$HOME/.local/bin/nival-battery"
+    state="No battery found. This is a virtual machine, so your main computer manages power."
+    for b in /sys/class/power_supply/BAT*; do [ -r "$b/capacity" ] && state="Battery: $(cat "$b/capacity")% ($(cat "$b/status"))"; done
+    yad --title=Battery --center --width=460 --text="$state" --button=Close
+}
+quickmenu() {
+    set --
+    for i in Volume Network Battery Bluetooth Brightness Display Keyboard Clipboard Trash Disks Notifications Updates Screenshot; do
+        v=TRUE; grep -qx "$i" "$M/quick-hidden" 2>/dev/null && v=FALSE; set -- "$@" "$v" "$i"
+    done
+    r=$(yad --title="Quick menu items" --center --width=340 --height=460 --list --checklist --column=Show --column=Item \
+        --print-all --separator='|' --button=Cancel:1 --button=Apply:0 "$@") || return
+    printf '%s\n' "$r" | awk -F'|' '$1 == "FALSE" { print $2 }' > "$M/quick-hidden"
+}
+power() {
+    lock=$(sed -n 's/.*xautolock -time \([0-9]*\).*# autolock$/\1/p' "$S"); grep -q '# autolock$' "$S" || lock=0
+    blank=$(sed -n 's/^xset s \([0-9]*\).*# blank$/\1/p' "$S"); blank=$(( ${blank:-0} / 60 ))
+    r=$(form "Screen and lock" --field="Blank screen after (minutes, 0 = never):NUM" "$blank!0..120!1" \
+        --field="Auto-lock after (minutes, 0 = never):NUM" "${lock:-10}!0..120!1") || return
+    IFS='|' read -r n l _ <<EOT
+$r
+EOT
+    n=${n%.*}; l=${l%.*}
+    if [ "$n" = 0 ]; then save blank "xset s off -dpms"; else save blank "xset s $((n * 60)) -dpms"; fi
+    sed -i '/# autolock$/d' "$S"; pkill -x xautolock
+    [ "$l" = 0 ] || save autolock "setsid xautolock -time $l -locker '$HOME/.local/bin/nival-lock' >/dev/null 2>&1 &"
+}
+dock() {
+    r=$(form "Dock" --field="Icon size:NUM" "36!24..48!2" --field="Window previews on hover:CHK" TRUE \
+        --field="Preview size:NUM" "280!160..420!20" --field="Clock:CB" "12-hour!24-hour") || return
+    IFS='|' read -r size prev psize clock _ <<EOT
+$r
+EOT
+    if [ "$prev" = TRUE ]; then rm -f "$M/no-preview"; else touch "$M/no-preview"; fi
+    echo "${psize%.*}" > "$M/preview-width"
+    fmt='%I:%M %p'; [ "$clock" = 24-hour ] && fmt='%H:%M'
+    sed -i "s/^launcher_icon_size = .*/launcher_icon_size = ${size%.*}/; s/^time1_format = .*/time1_format = $fmt/" "$T"
+    setsid "/usr/lib/nival/bin/modern-panels" >/dev/null 2>&1 &
+}
+offline() {
+    p=$(command -v "$1") || { yad --center --text="App not found" --button=Close; return; }
+    # separate network namespace: no way out. --new-instance stops Firefox reusing an online window
+    case $1 in firefox) set -- "$p" --new-instance --profile "$(mktemp -d)" ;; *) set -- "$p" ;; esac
+    setsid bwrap --dev-bind / / --unshare-net -- "$@" >/dev/null 2>&1 &
+}
+secstatus() {
+    on() { rc-service "$1" status >/dev/null 2>&1 && echo ON || echo off; }
+    { echo "Firewall:                $(on nftables)"
+      echo "Remote login (SSH):      $(on sshd)"
+      [ -x /etc/periodic/daily/autoupdate ] && echo "Daily updates:           ON" || echo "Daily updates:           off"
+      if doas -n apk --version >/dev/null 2>&1; then echo "Password for installs:   NOT required"; else echo "Password for installs:   required"; fi
+      pgrep -x xautolock >/dev/null && echo "Auto-lock:               ON" || echo "Auto-lock:               off"
+      [ "$(stat -c %a "$HOME")" = 700 ] && echo "Home folder private:     yes" || echo "Home folder private:     no"
+    } | info "Security status"
+}
+autolock() {
+    r=$(form "Auto-lock" --field="Lock after (minutes, 0 = never):NUM" "10!0..60!1") || return
+    n=${r%%|*}; n=${n%.*}; sed -i '/# autolock$/d' "$S"; pkill -x xautolock
+    [ "$n" = 0 ] || save autolock "setsid xautolock -time $n -locker '$HOME/.local/bin/nival-lock' >/dev/null 2>&1 &"
+}
+backup() {
+    d=$(yad --title="Where should the backup go?" --center --file --directory --width=700 --height=450) || return
+    f="$d/home-backup-$(date +%Y-%m-%d_%H%M).tar.gz"
+    term Backup "(umask 077; tar -czf '$(printf %s "$f" | sed "s/'/'\\\\''/g")' --exclude=.cache -C '$HOME/..' '${HOME##*/}') && echo 'Saved. Keep it private: it includes passwords and logins saved in your apps.'"
+}
+security() {
+    c=$(yad --title=Security --center --width=520 --height=420 --list --no-headers --column=Action --print-column=1 --separator= \
+        "Security status" "See which apps are online" "Open an app without internet" "Lock the screen now" "Auto-lock time" "Turn everything secure (recommended)" \
+        "Turn firewall on" "Turn firewall off" "Turn off remote login (SSH)" "Turn on remote login (SSH)" \
+        "Require a password to install software" "Change my password" "Turn on auto-login (skip the password at startup)" "Turn off auto-login" "Back up my files") || return
+    case $c in
+        "Security status") secstatus ;;
+        See*) kitty --title Network "/usr/lib/nival/bin/netwatch" & ;;
+        "Open an app"*) a=$(yad --title="Open without internet" --center --width=380 --entry --text="Which app?" --entry-text=pcmanfm obscurant kitty) && offline "$a" ;;
+        Lock*) "$HOME/.local/bin/nival-lock" ;;
+        Auto-lock*) autolock ;;
+        "Turn everything"*) term Security "doas sh '/usr/lib/nival/harden.sh'" ;;
+        "Turn firewall on") term Firewall "if [ -e /etc/init.d/nftables ]; then doas rc-update add nftables default; doas rc-service nftables start; else echo 'Run \"Turn everything secure\" first.'; fi" ;;
+        "Turn firewall off") term Firewall "doas rc-service nftables stop; doas rc-update del nftables default" ;;
+        "Turn off remote"*) term SSH "doas rc-service sshd stop; doas rc-update del sshd default" ;;
+        "Turn on remote"*)  term SSH "doas rc-update add sshd default && doas rc-service sshd start" ;;
+        Require*) term Security "doas rm -f /etc/doas.d/zz-apk.conf && echo 'Installs now ask for your password.'" ;;
+        Change*) term Password passwd ;;
+        "Turn on auto-login"*) term Auto-login "doas nival-autologin on $(id -un)" ;;
+        "Turn off auto-login") term Auto-login "doas nival-autologin off" ;;
+        Back*) backup ;;
+    esac
+}
+perfpage() {
+    while k=$( { "/usr/lib/nival/bin/boot-times" show; echo; echo "Boot times are measured each time you log in."; echo; echo "Max speed turns off CPU security protections."
+                 echo "Old CPUs can get 10-30% faster, but the PC is less safe from attacks"
+                 echo "that read secrets from other programs. Leave it off unless you need it."
+                 echo; echo "CPU scheduler (linux-nival kernel only):"; cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo "  none running (plain BORE)"
+                 M="$HOME/.config/modern"; echo; echo "Fast memory allocator for apps: $([ -e "$M/no-mimalloc" ] && echo off || echo on)   (takes effect next login)"
+                 echo "Preload favorite apps after login: $([ -e "$M/no-preload" ] && echo off || echo on)"; "/usr/lib/nival/bin/nival-preload" status | sed 1d; } |
+            yad --title=Performance --center --width=620 --height=480 --text-info \
+                --button="CPU scheduler:5" --button="Allocator on/off:6" --button="Preload on/off:7" --button="Max speed on:3" --button="Max speed off:4" --button=Close:1; echo $?); do
+        case $k in
+            3) term "Max speed" "doas nival-mitigations off" ;;
+            4) term "Max speed" "doas nival-mitigations on" ;;
+            5) c=$(printf 'scx_lavd\nGaming and desktop (CachyOS default)\nscx_bpfland\nSmooth desktop under load\noff\nPlain BORE, no extra scheduler\n' |
+                   yad --title="CPU scheduler" --center --width=480 --height=260 --list --column=Scheduler --column=Best\ for \
+                       --print-column=1 --separator= --button=Cancel:1 --button=Use:0) && [ -n "$c" ] &&
+                   term "CPU scheduler" "doas nival-scx-set $c" ;;
+            6) f="$HOME/.config/modern/no-mimalloc"; if [ -e "$f" ]; then rm -f "$f"; else touch "$f"; fi ;;
+            7) f="$HOME/.config/modern/no-preload"; if [ -e "$f" ]; then rm -f "$f"; else touch "$f"; fi ;;
+            *) return ;;
+        esac
+    done
+}
+about() {
+    { . /etc/os-release; echo "System:   Nival ${VERSION_ID}"; echo "Kernel:   $(uname -r)"; echo "Uptime:  $(uptime | sed 's/.*up/ up/; s/,  load.*//')"
+      echo; free -m; echo; df -h /; echo; echo "Network:"; ip -4 addr show scope global | grep inet; } | info "About this computer"
+}
+keys() {
+    printf '%s\n' "Super            App menu" "Ctrl+Alt+T       Terminal" "Super+E          Files" "Super+B          Obscurant" \
+        "Super+D          Show desktop" "Super+arrows     Snap window" "Super+PageUp     Maximize" "Super+Q          Close window" \
+        "Alt+Tab          Switch windows" "Super+Shift+S    Screenshot area" "Print            Screenshot" "Super+L          Lock" \
+        "Ctrl+Shift+Esc   Task Manager" "Super+Shift+R     Record screen (again to stop)" "Super+.           Emoji picker" "Super+P          Screens (second monitor)"         "Ctrl+F1..F4      Switch desktop" "Super+Shift+E    Log out" | info "Keyboard shortcuts"
+}
+
+case $1 in battery) batterypage; exit ;; keyboard) mouse; exit ;; esac
+
+while c=$(yad --title=Settings --window-icon=preferences-system --center --width=460 --height=520 --list --no-headers \
+        --column=I:IMG --column=Page --print-column=2 --separator= --button=Close:1 --button=Open:0 \
+        preferences-desktop-theme Appearance  user-desktop Dock  audio-volume-high Sound  input-mouse "Mouse and keyboard"  video-display Monitors \
+        video-display "Screen and lock"  battery Battery  view-grid "Quick menu"  security-high Security  system-software-update "Software updates" \
+        system-software-install "Install an app"  appointment-soon "Time zone"  accessories-text-editor "Startup apps" \
+        input-keyboard "Keyboard shortcuts"  printer Printers  system-software-update "Firmware updates"  utilities-system-monitor Performance  document-revert "Snapshots (roll back)"  computer "About this computer"); do
+    case $c in
+        Appearance) "/usr/lib/nival/bin/settings-appearance" ;;
+        Dock) dock ;;
+        Monitors) "$HOME/.local/bin/nival-monitors" ;;
+        Sound) pavucontrol ;;
+        Mouse*) mouse ;;
+        Screen*) power ;;
+        Battery) batterypage ;;
+        Quick*) quickmenu ;;
+        Security) security ;;
+        Software*) term Updates "doas apk update && doas apk upgrade -i" ;;
+        Install*) "/usr/lib/nival/bin/appstore" ;;
+        InstallOLD*) a=$(yad --title="Install an app" --center --width=380 --entry --text="Package name:") &&
+                  case $a in ''|-*|*[!a-zA-Z0-9._+-]*) ;; *) term Install "doas apk add -i $a" ;; esac ;;
+        Time*) term "Time zone" "doas setup-timezone" ;;
+        Startup*) yad --title="Startup commands (one per line, end with &)" --center --width=620 --height=400 --text-info --editable --filename="$S" --button=Cancel:1 --button=Save:0 > "$S.new" && mv "$S.new" "$S" || rm -f "$S.new" ;;
+        Keyboard*) keys ;;
+        Snapshots*) k=$(printf 'Take a snapshot now\nRestore a snapshot\nList snapshots\n' | yad --title=Snapshots --center --width=360 --height=220 --list --no-headers --column=a --print-column=1 --separator= --button=Back:1 --button=Open:0) || continue
+            case $k in
+                Take*) term Snapshot "doas nival-snapshot && echo Done" ;;
+                Restore*) term Restore "doas nival-restore" ;;
+                List*) term Snapshots "ls /var/snapshots; echo; df -h /" ;;
+            esac ;;
+        Performance) perfpage ;;
+        Printers) { doas -n /usr/sbin/nival-printing 2>/dev/null || doas /usr/sbin/nival-printing; system-config-printer; } & ;;
+        Firmware*) term "Firmware updates" "doas rc-service fwupd start >/dev/null 2>&1; fwupdmgr refresh; echo; fwupdmgr get-updates && fwupdmgr update" ;;
+        About*) about ;;
+        *) exit 0 ;;
+    esac
+done

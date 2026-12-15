@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run a game or any 3D app with an FPS counter on screen:  game <command> [args]
+# Uses MangoHud if installed, otherwise Mesa's built-in overlay.
+[ $# -gt 0 ] || { echo "usage: game <command> [args]"; exit 1; }
+GM=; command -v gamemoderun >/dev/null 2>&1 && GM=gamemoderun   # CPU at full speed while the game runs
+if command -v mangohud >/dev/null 2>&1; then
+    exec $GM mangohud "$@"
+fi
+export GALLIUM_HUD="fps;frametime;cpu"
+export GALLIUM_HUD_SCALE=2 GALLIUM_HUD_VISIBLE=1 GALLIUM_HUD_PERIOD=500000
+exec $GM "$@"

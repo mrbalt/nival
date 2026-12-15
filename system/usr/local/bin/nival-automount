@@ -1,0 +1,49 @@
+#!/bin/sh
+# Nival automount (root). Called by udev:  nival-automount add|remove DEVNAME   and by Files:  nival-automount eject /media/NAME
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case $1 in
+add)
+	dev=/dev/${2#/dev/}
+	[ -b "$dev" ] || exit 0
+	grep -q "^$dev " /proc/mounts && exit 0
+	fs=$(blkid -o value -s TYPE "$dev" 2>/dev/null) || exit 0
+	[ -n "$fs" ] || exit 0
+	label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
+	case $label in VTOYEFI|EFI|ESP) exit 0 ;; esac
+	# whoever runs the desktop (jwm) owns the files on the stick
+	own=$(for p in $(pidof jwm 2>/dev/null); do stat -c '%u:%g' /proc/$p 2>/dev/null; done | awk -F: '$1>=1000{print; exit}')
+	[ -n "$own" ] || own=$(awk -F: '$3>=1000&&$3<60000{print $3":"$4; exit}' /etc/passwd)
+	uid=${own%:*}; gid=${own#*:}
+	case $fs in
+	vfat)    type=vfat;  opt="uid=$uid,gid=$gid,fmask=0133,dmask=0022,iocharset=utf8,flush,nosuid,nodev" ;;
+	exfat)   type=exfat; opt="uid=$uid,gid=$gid,fmask=0133,dmask=0022,nosuid,nodev" ;;
+	ntfs|ntfs3) type=ntfs3; opt="uid=$uid,gid=$gid,fmask=0133,dmask=0022,nosuid,nodev" ;;
+	iso9660|udf) type=$fs; opt="ro,nosuid,nodev" ;;
+	ext2|ext3|ext4|btrfs|xfs|f2fs) type=$fs; opt="nosuid,nodev" ;;
+	*) exit 0 ;;
+	esac
+	name=$(printf '%s' "${label:-$(basename "$dev")}" | tr -c 'A-Za-z0-9._ -' '_' | cut -c1-40)
+	dir=/media/$name
+	[ -e "$dir" ] && dir=/media/$name-$(basename "$dev")
+	mkdir -p "$dir" || exit 1
+	if ! mount -t "$type" -o "$opt" "$dev" "$dir"; then rmdir "$dir"; exit 1; fi
+	# ext and friends are root-owned on a fresh stick: hand the top folder to the user so Files can write
+	case $fs in ext*|btrfs|xfs|f2fs) [ "$(stat -c %u "$dir")" = 0 ] && chown "$uid:$gid" "$dir" ;; esac
+	;;
+remove)
+	dev=/dev/${2#/dev/}
+	awk -v d="$dev" '$1 == d && index($2, "/media/") == 1 { print $2 }' /proc/mounts | while read -r m; do
+		umount -l "$m"; rmdir "$m" 2>/dev/null
+	done
+	;;
+eject)
+	m=$(readlink -f "$2" 2>/dev/null)
+	case $m in /media/?*) ;; *) echo "only drives under /media" >&2; exit 2 ;; esac
+	awk -v m="$m" '$2 == m { f = 1 } END { exit !f }' /proc/mounts || { rmdir "$m" 2>/dev/null; exit 0; }
+	sync
+	umount "$m" || exit 1
+	rmdir "$m" 2>/dev/null
+	;;
+*) echo "usage: nival-automount add|remove DEV | eject /media/NAME" >&2; exit 64 ;;
+esac
+exit 0

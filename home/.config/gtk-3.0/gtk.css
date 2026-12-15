@@ -1,0 +1,58 @@
+/* Nival: dark black liquid glass (picom blurs what is behind) */
+@define-color nival_accent #000000;
+window, window.background, dialog, .background { background-color: rgba(0, 0, 0, 0.66); color: #eef0f8; }
+headerbar, .titlebar { background-color: rgba(0, 0, 0, 0.30); background-image: linear-gradient(rgba(255,255,255,0.07), rgba(255,255,255,0)); border-color: rgba(255,255,255,0.10); box-shadow: none; }
+toolbar, actionbar, statusbar, paned, stack, scrolledwindow, viewport, list, row, iconview, notebook, notebook > header, notebook > stack,
+treeview.view, treeview.view:not(:selected), textview, textview text, placessidebar, .sidebar { background-color: transparent; border-color: rgba(255,255,255,0.09); }
+treeview.view header button { background-image: none; background-color: rgba(255,255,255,0.04); border-radius: 0; }
+button { background-color: rgba(255,255,255,0.05); background-image: linear-gradient(160deg, rgba(255,255,255,0.10), rgba(255,255,255,0.02) 45%, rgba(0,0,0,0.20)); border: 1px solid rgba(255,255,255,0.11); border-top-color: rgba(255,255,255,0.28); border-radius: 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); text-shadow: none; }
+button:hover { background-color: alpha(@nival_accent, 0.28); border-color: alpha(@nival_accent, 0.75); }
+button:active, button:checked { background-color: alpha(@nival_accent, 0.55); }
+button.flat:not(:hover), headerbar button.titlebutton:not(:hover), toolbar button:not(:hover) { background: none; border-color: transparent; box-shadow: none; }
+entry, spinbutton, combobox button.combo, searchbar entry { background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; }
+entry:focus { border-color: alpha(@nival_accent, 0.90); }
+spinbutton entry, spinbutton button { border: none; background: transparent; box-shadow: none; }
+switch { border-radius: 16px; background-color: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.14); }
+switch:checked { background-color: @nival_accent; }
+switch slider { border-radius: 14px; }
+check, radio { background-color: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.25); }
+check:checked, radio:checked { background-color: @nival_accent; }
+progressbar progress, scale highlight { background-color: @nival_accent; }
+progressbar trough, scale trough { background-color: rgba(255,255,255,0.09); border-radius: 10px; }
+scrollbar, scrollbar trough { background-color: transparent; border: none; }
+scrollbar slider { background-color: rgba(255,255,255,0.22); border-radius: 10px; }
+treeview.view:selected, row:selected, iconview:selected, selection { background-color: alpha(@nival_accent, 0.55); }
+notebook tab:checked { box-shadow: inset 0 -2px @nival_accent; }
+menu, .menu, .popup, popover, popover.background, combobox window menu { background-color: rgba(0, 0, 0, 0.76); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; padding: 4px; }
+menuitem, modelbutton { border-radius: 10px; }
+menuitem:hover, modelbutton:hover { background-color: alpha(@nival_accent, 0.50); }
+tooltip, tooltip.background { background-color: rgba(0, 0, 0, 0.80); border: 1px solid rgba(255,255,255,0.13); border-radius: 12px; }
+
+/* --- rounded glass pieces for the file manager and other app windows --- */
+menubar { padding: 4px 6px; background: transparent; }
+menubar > menuitem { border-radius: 999px; padding: 4px 11px; }
+menubar > menuitem:hover { background-color: rgba(255,255,255,0.14); }
+menu, .context-menu {
+  padding: 7px; border-radius: 18px; background-color: rgba(8,9,13,0.92);
+  border: 1px solid rgba(255,255,255,0.18); box-shadow: inset 1px 1px 0 rgba(255,255,255,0.22);
+}
+menu menuitem { border-radius: 11px; padding: 7px 12px; }
+menu menuitem:hover { background-color: rgba(255,255,255,0.15); box-shadow: inset 0 1px 0 rgba(255,255,255,0.22); }
+menu separator { background-color: rgba(255,255,255,0.12); margin: 5px 8px; }
+toolbar { padding: 4px 8px; background: transparent; border: none; }
+toolbar button, toolbar toolbutton > button.flat {
+  border-radius: 999px; min-width: 24px; min-height: 24px; margin: 0 1px;
+  border: none; background-color: rgba(255,255,255,0.06); box-shadow: inset 0 1px 0 rgba(255,255,255,0.24);
+}
+toolbar button:hover, toolbar toolbutton > button.flat:hover { background-color: rgba(255,255,255,0.18); }
+toolbar entry, searchbar entry {
+  border-radius: 999px; padding: 2px 14px; border: none; background-color: rgba(255,255,255,0.07);
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,0.28), inset -1px -1px 0 rgba(255,255,255,0.12);
+}
+treeview.view { border-radius: 10px; }
+treeview.view:selected, iconview:selected, .view:selected {
+  border-radius: 14px; background-color: rgba(255,255,255,0.18); color: #ffffff;
+}
+scrolledwindow, scrolledwindow.frame, frame > border, statusbar frame > border { border: none; box-shadow: none; }
+paned > separator { background-image: none; background-color: rgba(255,255,255,0.10); }
+statusbar { padding: 2px 8px; }

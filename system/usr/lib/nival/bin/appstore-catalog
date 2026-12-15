@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+"""Flathub catalog -> tab separated rows: icon, name, summary, safety, source, id
+usage: appstore-catalog search QUERY | popular | verified | category NAME"""
+import html, json, os, subprocess, sys, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+API = "https://flathub.org/api/v2"
+CACHE = os.path.expanduser("~/.cache/appstore/icons")
+os.makedirs(CACHE, exist_ok=True)
+MIN_INSTALLS = 300   # hide near-unused apps unless the publisher is verified
+
+
+def get(path, body=None):
+    req = urllib.request.Request(API + path, data=json.dumps(body).encode() if body else None,
+                                 headers={"Content-Type": "application/json", "User-Agent": "appstore"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def icon(hit):
+    path = os.path.join(CACHE, hit["app_id"] + ".png")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path
+    url = hit.get("icon") or f"https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/{hit['app_id']}.png"
+    try:
+        tmp = path + ".tmp"
+        with urllib.request.urlopen(url, timeout=15) as r, open(tmp, "wb") as f:
+            f.write(r.read())
+        subprocess.run(["magick", tmp, "-resize", "40x40", path], check=True, capture_output=True)
+        os.remove(tmp)
+        return path
+    except Exception:
+        return "application-x-executable"
+
+
+def short(n):
+    return f"{n/1000:.0f}k" if n >= 1000 else str(n)
+
+
+def safety(hit):
+    n = hit.get("installs_last_month") or 0
+    parts = ["Verified publisher" if hit.get("verification_verified") else "Community"]
+    if n:
+        parts.append(f"{short(n)} installs/mo")
+    if not hit.get("is_free_license", True):
+        parts.append("closed source")
+    return " · ".join(parts)
+
+
+def emit(hits):
+    hits = [h for h in hits if h.get("app_id") and h.get("type", "desktop-application") == "desktop-application"
+            and (h.get("verification_verified") or (h.get("installs_last_month") or 0) >= MIN_INSTALLS)]
+    with ThreadPoolExecutor(8) as ex:
+        icons = list(ex.map(icon, hits))
+    for h, ic in zip(hits, icons):
+        clean = lambda s: (lambda x: x if len(x) <= 52 else x[:51] + "…")(" ".join((s or "").split()).replace("\t", " "))
+        print("\t".join([ic, html.escape(clean(h["name"]), quote=False), html.escape(clean(h.get("summary")), quote=False), safety(h), "Flathub", h["app_id"]]))
+
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+try:
+    if cmd == "search":
+        emit(get("/search", {"query": sys.argv[2], "hits_per_page": 60})["hits"])
+    elif cmd == "popular":
+        emit(get("/collection/popular?page=1&per_page=60")["hits"])
+    elif cmd == "verified":
+        emit(get("/collection/verified?page=1&per_page=60")["hits"])
+    elif cmd == "category":
+        emit(get("/collection/category/" + urllib.parse.quote(sys.argv[2]) + "?page=1&per_page=60")["hits"])
+except Exception as e:
+    print("catalog error:", e, file=sys.stderr)
+    sys.exit(1)

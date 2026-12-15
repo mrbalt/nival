@@ -1,0 +1,6 @@
+#!/bin/sh
+# shot        = whole screen
+# shot area   = drag to select
+f="$HOME/Pictures/Screenshots/$(date +%Y-%m-%d_%H-%M-%S).png"
+if [ "$1" = area ]; then sleep 0.3; scrot -i -s -f "$f" || exit; else maim -u "$f" || exit; fi
+xclip -selection clipboard -t image/png -i "$f"

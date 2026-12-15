@@ -1,0 +1,66 @@
+#!/bin/sh
+# Settings window for the glass desktop
+M="$HOME/.config/modern"; ENV="$M/settings.env"; W="$HOME/Pictures/Wallpapers"
+ANIM=Fast BLUR=3 CORNER=14 OPAC=88 HIDE=TRUE FONT=11 ACCENT='#5b6cc9' RES=1920x1080
+[ -r "$ENV" ] && . "$ENV"
+
+pick() { # list with the current value first, as yad expects
+    cur=$1; shift; out="^$cur"; for o in "$@"; do [ "$o" = "$cur" ] || out="$out!$o"; done; echo "$out"; }
+
+# the screen in use (laptop panel, monitor or VM) and its real resolutions
+OUT=$(xrandr | awk '/ connected primary/ { print $1; f = 1; exit } / connected/ && !o { o = $1 } END { if (!f) print o }' | head -1)
+MODES=$(xrandr | awk -v o="$OUT" '$1 == o { on = 1; next } on && /^ / { print $1; next } on { exit }' | awk '!s[$0]++' | head -12)
+RES=$(xrandr | awk -v o="$OUT" '$1 == o { on = 1; next } on && /\*/ { print $1; exit }')
+res=$(yad --title="Settings" --window-icon=preferences-system --width=520 --center --form --separator='|' \
+    --field="<b>Look</b>:LBL" "" \
+    --field="Wallpaper (leave empty to keep):FL" "" \
+    --field="Accent colour:CLR" "$ACCENT" \
+    --field="Corner roundness (0-30):NUM" "$CORNER!0..30!1" \
+    --field="Glass blur (0-10):NUM" "$BLUR!0..10!1" \
+    --field="Terminal opacity (40-100%):NUM" "$OPAC!40..100!1" \
+    --field="<b>Behaviour</b>:LBL" "" \
+    --field="Animations:CB" "$(pick "$ANIM" Fast Normal Slow Off)" \
+    --field="Auto-hide dock:CHK" "$HIDE" \
+    --field="Terminal text size:NUM" "$FONT!8..24!1" \
+    --field="Resolution:CB" "$(pick "$RES" $MODES)" \
+    --button="Sound:2" --button="Cancel:1" --button="Apply:0")
+rc=$?
+[ $rc = 2 ] && exec pavucontrol
+[ $rc = 0 ] || exit 0
+
+IFS='|' read -r _ WALL NEWACC CORNER BLUR OPAC _ ANIM HIDE FONT NEWRES _ <<EOT
+$res
+EOT
+NEWACC=$(echo "$NEWACC" | cut -c1-7); FONT=${FONT%.*}; CORNER=${CORNER%.*}; BLUR=${BLUR%.*}; OPAC=${OPAC%.*}
+
+[ -f "$WALL" ] && { mkdir -p "$W"; rm -f "$W/current"; cp "$WALL" "$W/current"; }
+"/usr/lib/nival/bin/apply-accent" "$NEWACC"
+ACCENT=$NEWACC
+
+case $ANIM in Fast) k=1 ;; Normal) k=1.6 ;; Slow) k=2.6 ;; *) k=0 ;; esac
+awk -v k="$k" -v c="$CORNER" -v b="$BLUR" -v o="$OPAC" '
+    k == 0 && /^animations = \(/ { skip = 1 }
+    skip { if (/^\);/) skip = 0; next }
+    /^corner-radius/ { $0 = "corner-radius = " c ";" }
+    /^blur-method/ && b == 0 { $0 = "blur-method = \"none\";" }
+    /^blur-strength/ { $0 = "blur-strength = " (b < 1 ? 1 : b) ";" }
+    /XTerm/ { sub(/opacity = [0-9.]+/, "opacity = " o / 100) }
+    k > 0 { out = ""; while (match($0, /duration = [0-9.]+/)) {
+        v = substr($0, RSTART + 11, RLENGTH - 11)
+        out = out substr($0, 1, RSTART - 1) "duration = " sprintf("%.2f", v * k)
+        $0 = substr($0, RSTART + RLENGTH) }; $0 = out $0 }
+    { print }' "$M/picom.base" > "$M/picom.conf"
+
+sed -i "s/^XTerm\*faceSize: .*/XTerm*faceSize: $FONT/" "$HOME/.Xdefaults"
+sed -i "s/^font_size .*/font_size $FONT/" "$HOME/.config/kitty/kitty.conf"
+
+if [ "$NEWRES" != "$RES" ]; then
+    xrandr --output "$OUT" --mode "$NEWRES" &&
+    echo "$OUT $NEWRES" > "$HOME/.config/modern/resolution"   # kept for the next login (.xinitrc)
+    RES=$NEWRES
+fi
+
+printf "ANIM=%s\nBLUR=%s\nCORNER=%s\nOPAC=%s\nHIDE=%s\nFONT=%s\nACCENT='%s'\nRES=%s\n" \
+    "$ANIM" "${BLUR%.*}" "$CORNER" "$OPAC" "$HIDE" "$FONT" "$ACCENT" "$RES" > "$ENV"
+jwm -reload
+setsid "/usr/lib/nival/bin/modern-panels" >/dev/null 2>&1 &

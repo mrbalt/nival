@@ -1,0 +1,14 @@
+#!/bin/sh
+# nival-bright up|down
+exec 9>/tmp/nival-bright.lock
+flock -n 9 || exit 0
+case "$1" in
+  up)   bc="+10%"; dd="+ 10" ;;
+  down) bc="10%-"; dd="- 10" ;;
+  *) echo "usage: nival-bright up|down"; exit 1 ;;
+esac
+brightnessctl -q set "$bc"
+for b in $(ddcutil detect --brief 2>/dev/null | awk '/I2C bus/{sub(".*i2c-","",$NF); print $NF}'); do
+  ddcutil --bus "$b" --noverify setvcp 10 $dd &
+done
+wait

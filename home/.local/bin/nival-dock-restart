@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refresh the wallpaper and dock after the screens change, without restarting the whole desktop.
+B=/usr/lib/nival/bin
+w="$HOME/Pictures/Wallpapers/current"; [ -f "$w" ] || w=/usr/share/backgrounds/nival/glass.png
+feh --no-fehbg --bg-fill "$w"
+# the glass dock follows screen changes by itself
+pgrep -f '[l]ocal/bin/nival-dock$' >/dev/null && exit
+pkill -f '[/]dock-hide$'; pkill -f '[/]dock-preview$'; pkill -f 'nival-events -z'
+pkill -x tint2            # dock-fit starts exactly one again
+sleep 1.5
+grep -q "^HIDE=FALSE" "$HOME/.config/modern/settings.env" 2>/dev/null || setsid "$B/dock-hide" >/dev/null 2>&1 &
+setsid "$B/dock-preview" >/dev/null 2>&1 &

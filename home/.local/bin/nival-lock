@@ -1,0 +1,61 @@
+#!/bin/sh
+# Nival running from a USB stick has no password to unlock with: never lock it
+[ "$(cat /run/nival/mode 2>/dev/null)" = live ] && exit 0
+# Lock screen in dark liquid glass: a live clock and ring on a glass card.
+# Uses the colour version of i3lock kept in ~/.local; if that cannot start, the plain i3lock locks instead.
+# started by the lid or power button, this script has almost none of the desktop's settings:
+# borrow them from the window manager, or things restarted after unlocking come back broken
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+    j=$(pgrep -o -u "$(id -u)" jwm)
+    [ -n "$j" ] && eval "$(tr '\0' '\n' < /proc/$j/environ | grep -E '^(PATH|LANG|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|NIVAL_LD_PRELOAD)=' | sed "s/'/'\\\\''/g; s/=/='/; s/\$/'/; s/^/export /")"
+fi
+
+# after unlocking, restart the window effects: they slowly pile up graphics memory
+refresh_effects() {
+    p=$(pgrep -x picom | tail -n 1); [ -n "$p" ] || return 0     # effects are off: leave them off
+    conf=$(tr '\0' '\n' < /proc/$p/cmdline | awk 'f { print; exit } $0 == "--config" { f = 1 }')
+    [ -n "$conf" ] || return 0
+    pkill -x picom; sleep 0.5
+    setsid -f "$HOME/.local/bin/picom" --config "$conf" >/dev/null 2>&1
+}
+
+# after unlocking: fresh effects, and a fresh dock so it matches the screens as they are now
+after_unlock() {
+    refresh_effects
+    [ -e "$HOME/.config/modern/old-dock" ] && return
+    pkill -f '[l]ocal/bin/nival-dock$'; sleep 0.3
+    setsid -f "$HOME/.local/bin/nival-dock" >/dev/null 2>&1
+}
+
+# while locked: the screen really turns off after 30 s without input (not just black), and on battery
+# the laptop sleeps after 5 more minutes, unless something is playing
+save_power() {
+    off=0
+    while sleep 10; do
+        if xset q | grep -q 'Monitor is Off' && [ "$(cat /sys/class/power_supply/A[CD]*/online 2>/dev/null | head -1)" != 1 ] \
+           && [ "$("$HOME/.local/bin/nival-awake" check)" = idle ]; then off=$((off+10)); else off=0; fi
+        [ $off -ge 300 ] && { off=0; doas -n /usr/sbin/zzz; }
+    done
+}
+xset +dpms; xset dpms 30 30 30
+save_power & watcher=$!
+trap 'kill $watcher 2>/dev/null; xset dpms 0 0 0; xset -dpms' EXIT
+
+img=$(timeout 8 python3 "$HOME/.local/lib/nival-glass/lockimage.py" 2>/dev/null)
+color="$HOME/.local/lib/nival-glass/bin/i3lock-color"
+# which screen is the laptop's own, counted from 1 (0 = all, if there is none)
+own=$(xrandr --listmonitors | awk '/eDP|LVDS|DSI/ { sub(":", "", $1); print $1 + 1; exit }')
+if [ -f "$img" ] && [ -x "$color" ]; then
+    "$color" -n --screen=${own:-0} -c 000000 -i "$img" --ignore-empty-password --clock --indicator \
+        --time-str="%I:%M" --time-font="Inter" --time-size=62 --time-color=ffffffff --time-pos="x+w/2:y+h/2-72" \
+        --date-str="%A, %B %e" --date-font="Inter" --date-size=16 --date-color=ffffffcc --date-pos="x+w/2:y+h/2-28" \
+        --radius=42 --ring-width=4 --ind-pos="x+w/2:y+h/2+46" \
+        --inside-color=00000059 --ring-color=ffffff3d --line-uses-inside --separator-color=00000000 \
+        --keyhl-color=ffffffff --bshl-color=ff6b7dff \
+        --insidever-color=ffffff24 --ringver-color=ffffffd0 --verif-color=ffffffff --verif-font="Inter" --verif-size=12 --verif-text="Checking" \
+        --insidewrong-color=5a101e99 --ringwrong-color=ff6b7de6 --wrong-color=ffffffff --wrong-font="Inter" --wrong-size=12 --wrong-text="Try again" \
+        --noinput-text="" --lock-text="" --lockfailed-text="" \
+        --greeter-text="Type your password" --greeter-font="Inter" --greeter-size=12 --greeter-color=ffffffb3 --greeter-pos="x+w/2:y+h/2+122" \
+        && { after_unlock; exit 0; }
+fi
+i3lock -n -c 05060a ${img:+-i "$img"} && after_unlock

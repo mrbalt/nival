@@ -1,0 +1,37 @@
+#!/bin/sh
+# Special keys: volume, mic, brightness, keyboard light, media, touchpad. Shows a small pop-up.
+wpctl() { command wpctl "$@" 2>/dev/null; }
+osd() { notify-send -a osd -t 1200 -i "$1" -h string:x-dunst-stack-tag:osd ${3:+-h int:value:$3} "$2" 2>/dev/null; }
+vol() { wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{ printf "%d", $2 * 100 }'; }
+muted() { wpctl get-volume "$1" | grep -q MUTED; }
+out() { xrandr | awk '/ connected primary/ { print $1; exit } / connected/ && !o { o = $1 } END { if (o) print o }' | head -1; }
+case $1 in
+    up)   wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+; osd audio-volume-high "Volume" "$(vol)" ;;
+    down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-;      osd audio-volume-low "Volume" "$(vol)" ;;
+    mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+          muted @DEFAULT_AUDIO_SINK@ && osd audio-volume-muted "Muted" || osd audio-volume-high "Sound on" "$(vol)" ;;
+    micmute) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+          muted @DEFAULT_AUDIO_SOURCE@ && osd microphone-sensitivity-muted "Microphone off" || osd audio-input-microphone "Microphone on" ;;
+    bright|dim)
+        if [ -n "$(ls /sys/class/backlight 2>/dev/null)" ] && command -v brightnessctl >/dev/null; then
+            [ "$1" = bright ] && brightnessctl -q set 5%+ || brightnessctl -q -n2 set 5%-
+            p=$(brightnessctl -m | cut -d, -f4 | tr -d %)
+        else   # no backlight (desktop monitor or VM): dim the picture instead
+            o=$(out); b=$(xrandr --verbose | awk '/Brightness:/ { print $2; exit }')
+            b=$(awk -v b="${b:-1}" -v d="$1" 'BEGIN { b += d == "dim" ? -0.1 : 0.1; if (b > 1) b = 1; if (b < 0.3) b = 0.3; print b }')
+            xrandr --output "$o" --brightness "$b"; p=$(awk -v b="$b" 'BEGIN { printf "%d", b * 100 }')
+        fi
+        osd display-brightness "Brightness" "$p" ;;
+    kbdup|kbddown|kbdtoggle)
+        d=$(ls -d /sys/class/leds/*kbd_backlight* 2>/dev/null | head -1); [ -n "$d" ] || exit 0; d=${d##*/}
+        case $1 in kbdup) brightnessctl -q -d "$d" set +1 ;; kbddown) brightnessctl -q -d "$d" set 1- ;;
+            kbdtoggle) [ "$(brightnessctl -d "$d" get)" = 0 ] && brightnessctl -q -d "$d" set 100% || brightnessctl -q -d "$d" set 0 ;; esac
+        osd keyboard-brightness "Keyboard light" "$(brightnessctl -m -d "$d" | cut -d, -f4 | tr -d %)" ;;
+    play|next|prev|stop) command -v playerctl >/dev/null || exit 0
+        case $1 in play) playerctl play-pause ;; next) playerctl next ;; prev) playerctl previous ;; stop) playerctl stop ;; esac ;;
+    touchpad)
+        id=$(xinput list | grep -i touchpad | sed -n 's/.*id=\([0-9]*\).*/\1/p' | head -1); [ -n "$id" ] || exit 0
+        if xinput list-props "$id" | grep -q 'Device Enabled.*1$'; then xinput disable "$id"; osd input-touchpad "Touchpad off"
+        else xinput enable "$id"; osd input-touchpad "Touchpad on"; fi ;;
+    sleep) doas -n zzz 2>/dev/null || osd dialog-warning "Sleep needs the hardware setup (hardware.sh)" ;;
+esac

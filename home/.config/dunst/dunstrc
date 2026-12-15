@@ -1,0 +1,55 @@
+[global]
+    progress_bar_corner_radius = 3
+    progress_bar_frame_width = 0
+    progress_bar_height = 6
+    min_icon_size = 32
+    text_icon_padding = 14
+    monitor = 0
+    follow = keyboard
+    width = 360
+    height = (0, 200)
+    origin = top-right
+    offset = (20, 56)
+    gap_size = 10
+    notification_limit = 5
+    padding = 16
+    horizontal_padding = 18
+    corner_radius = 24
+    frame_width = 1
+    frame_color = "#ffffff48"
+    separator_color = frame
+    font = Inter 10.5
+    markup = full
+    format = "<b>%s</b>\n<span alpha='75%%'>%b</span>"
+    alignment = left
+    icon_position = left
+    max_icon_size = 32
+    icon_theme = "Papirus-Dark"
+    enable_recursive_icon_lookup = true
+    show_age_threshold = 60
+    sticky_history = yes
+    history_length = 30
+    dmenu = rofi -dmenu -p dunst
+    mouse_left_click = close_current
+    mouse_middle_click = do_action, close_current
+    mouse_right_click = close_all
+    transparency = 0
+
+[urgency_low]
+    background = "#08090de0"
+    foreground = "#c8ccd8"
+    timeout = 5
+    highlight = "#ffffffe6"
+
+[urgency_normal]
+    background = "#08090de6"
+    foreground = "#ffffff"
+    timeout = 8
+    highlight = "#ffffffe6"
+
+[urgency_critical]
+    background = "#3a0d16ee"
+    foreground = "#ffffff"
+    frame_color = "#ffffff48"
+    timeout = 0
+    highlight = "#ffffffe6"

@@ -1,0 +1,58 @@
+#!/sbin/openrc-run
+# Detects at boot whether Nival runs from slow storage (USB stick, SD card, slow drive)
+# and only then turns on the slow-storage tweaks. Fast SSDs keep normal settings.
+# Force a mode in /etc/nival-storage.conf:  MODE=auto | slow | fast
+description="Nival slow-storage tuning"
+depend() { need localmount; after sysctl nival-perf; before syslog; }
+
+LIMIT=150   # MB/s; slower than this counts as slow
+
+detect() {
+    MODE=auto; [ -f /etc/nival-storage.conf ] && . /etc/nival-storage.conf
+    [ "$MODE" = slow ] || [ "$MODE" = fast ] && { echo "$MODE forced"; return; }
+    part=$(awk '$2 == "/" { print $1 }' /proc/mounts | tail -1)
+    if [ "$(cat /run/nival/mode 2>/dev/null)" = live ]; then
+        # live session: "/" is a RAM overlay, so test the stick / DVD the system is loaded from
+        grep -qw toram /proc/cmdline && { echo "fast (running from memory)"; return; }
+        part=$(awk '$2 == "/run/nival/host" { print $1 }' /proc/mounts | tail -1)   # ISO is a file on this stick (Ventoy etc.)
+        [ -n "$part" ] || part=$(awk '$2 == "/run/nival/iso" { print $1 }' /proc/mounts | tail -1)
+        case $part in /dev/sr*) echo "slow DVD"; return ;; esac
+    fi
+    part=$(readlink -f "$part"); part=${part#/dev/}
+    disk=$(basename "$(readlink -f /sys/class/block/$part/..)")
+    [ -e /sys/block/$disk ] || disk=$part
+    case $disk in mmcblk*) echo "slow SD card ($disk)"; return ;; esac
+    case $(readlink -f /sys/block/$disk) in */usb*) echo "slow USB drive ($disk)"; return ;; esac
+    s=$(awk '{ print $1 }' /proc/uptime)
+    dd if=/dev/$disk of=/dev/null bs=4M count=16 skip=64 iflag=direct 2>/dev/null || { echo "fast (could not test $disk)"; return; }
+    e=$(awk '{ print $1 }' /proc/uptime)
+    mbs=$(awk -v a="$s" -v b="$e" 'BEGIN { d = b - a; if (d <= 0) d = 0.01; printf "%d", 64 / d }')
+    if [ "$mbs" -lt $LIMIT ]; then echo "slow drive ($disk, $mbs MB/s)"; else echo "fast drive ($disk, $mbs MB/s)"; fi
+}
+
+start() {
+    ebegin "Checking storage speed"
+    r=$(detect); echo "$r" > /run/nival-storage
+    case $r in slow*) ;; *) einfo "$r: normal settings"; eend 0; return 0 ;; esac
+    einfo "$r: turning on slow-storage tweaks"
+    mount -o remount,noatime,lazytime,commit=60 / 2>/dev/null
+    mountpoint -q /boot && mount -o remount,noatime,lazytime,commit=60 /boot 2>/dev/null
+    if grep -q zram /proc/swaps; then
+        for s in $(awk 'NR > 1 && $1 !~ /zram/ { print $1 }' /proc/swaps); do swapoff "$s" 2>/dev/null; done
+    fi
+    sysctl -q -w vm.dirty_writeback_centisecs=1500 vm.dirty_expire_centisecs=6000 \
+        vm.dirty_background_ratio=10 vm.dirty_ratio=40 vm.vfs_cache_pressure=50
+    for q in /sys/block/sd*/queue /sys/block/mmcblk*/queue; do
+        [ -d "$q" ] || continue
+        echo 2048 > "$q/read_ahead_kb" 2>/dev/null
+        grep -q bfq "$q/scheduler" 2>/dev/null && echo bfq > "$q/scheduler" 2>/dev/null
+    done
+    # browser cache in RAM (for every user who has Obscurant)
+    for app in /home/*/.var/app/org.nival.Obscurant; do
+        [ -d "$app" ] || continue
+        OBC=$app/cache; ug=$(stat -c %u:%g "$app")
+        mountpoint -q "$OBC" && continue
+        mkdir -p "$OBC"; mount -t tmpfs -o "nosuid,nodev,uid=${ug%:*},gid=${ug#*:},mode=700,size=512M" tmpfs "$OBC"
+    done
+    eend 0
+}

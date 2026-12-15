@@ -1,0 +1,45 @@
+#!/sbin/openrc-run
+# CachyOS-style tuning at every boot, plus "lite" mode on weak hardware only.
+# Force it in /etc/nival-perf.conf:  MODE=auto | lite | full
+description="Nival performance tuning"
+depend() { need localmount; after sysctl; before zram-init nival-storage; }
+
+detect() {
+    MODE=auto; [ -f /etc/nival-perf.conf ] && . /etc/nival-perf.conf
+    cores=$(nproc)
+    if [ -r /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq ]; then
+        mhz=$(( $(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq) / 1000 ))
+    else
+        mhz=$(awk -F: '/cpu MHz/ { printf "%d", $2; exit }' /proc/cpuinfo)
+    fi
+    ram=$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo)
+    info="$cores cores, ${mhz:-?} MHz, $ram MB RAM"
+    case $MODE in lite|full) echo "$MODE (forced; $info)"; return ;; esac
+    if [ "$cores" -le 2 ] || [ "${mhz:-9999}" -lt 1800 ] || [ "$ram" -lt 3000 ]; then echo "lite ($info)"; else echo "full ($info)"; fi
+}
+
+start() {
+    ebegin "Tuning for this machine"
+    r=$(detect); echo "$r" > /run/nival-perf; chmod 644 /run/nival-perf
+    # transparent huge pages: no stalls compacting memory (CachyOS: defer+madvise)
+    echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
+    # weak PC: huge pages only when a program asks (each can waste up to 2 MB of RAM)
+    case $r in lite*) echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null ;; esac
+    # disk schedulers by drive type (CachyOS rules); the slow-drive service may override later
+    for b in /sys/block/*; do
+        n=${b##*/}; q=$b/queue; [ -w "$q/scheduler" ] || continue
+        case $n in
+            nvme*) s=none ;;
+            sd*|mmcblk*) [ "$(cat $q/rotational)" = 1 ] && s=bfq || s=mq-deadline ;;
+            *) continue ;;
+        esac
+        grep -qw "$s" "$q/scheduler" && echo "$s" > "$q/scheduler" 2>/dev/null
+    done
+    # compressed RAM swap as big as RAM (CachyOS), set before zram starts
+    ram=$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo)
+    # zstd packs tighter; lz4 is several times faster on weak CPUs
+    case $r in lite*) alg=lz4 ;; *) alg=zstd ;; esac
+    [ -f /etc/conf.d/zram-init ] && sed -i "s/^size0=.*/size0=$ram/; s/^algo0=.*/algo0=$alg/" /etc/conf.d/zram-init
+    einfo "$r"
+    eend 0
+}

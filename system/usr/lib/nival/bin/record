@@ -1,0 +1,18 @@
+#!/bin/sh
+# record        = start / stop recording the screen (press again to stop)
+# record sound  = same, with your microphone/desktop audio
+PID="${XDG_RUNTIME_DIR:-/tmp}/record.pid"; FILE="${XDG_RUNTIME_DIR:-/tmp}/record.file"
+note() { command -v notify-send >/dev/null 2>&1 && notify-send -i media-record "$1" "$2"; }
+if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
+    kill -INT "$(cat "$PID")"; sleep 1.5; rm -f "$PID"
+    f=$(cat "$FILE"); note "Recording saved" "$(basename "$f")"
+    exit 0
+fi
+command -v ffmpeg >/dev/null || { note "Recorder not installed" "Run: doas apk add ffmpeg"; exec kitty --title "Recorder setup" sh -c 'echo "Run this, then try again:"; echo; echo "  doas apk add ffmpeg"; echo; echo "Press Enter to close"; read x'; }
+f="$HOME/Videos/Recordings/$(date +%Y-%m-%d_%H-%M-%S).mp4"; echo "$f" > "$FILE"
+size=$(xdotool getdisplaygeometry | tr ' ' x)
+audio=; [ "$1" = sound ] && audio="-f pulse -i default -c:a aac"
+# shellcheck disable=SC2086
+setsid ffmpeg -loglevel error -f x11grab -framerate 30 -video_size "$size" -i "$DISPLAY" $audio \
+    -c:v libx264 -preset ultrafast -crf 24 -pix_fmt yuv420p "$f" >/dev/null 2>&1 &
+echo $! > "$PID"; note "Recording started" "Press Super+Shift+R again to stop"

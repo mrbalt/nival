@@ -1,0 +1,4 @@
+#!/bin/sh
+# The Nival login screen. If it fails for any reason, the old one takes over.
+/usr/bin/python3 -I /usr/share/nival-greeter/greeter.py && exit 0
+exec /usr/sbin/lightdm-gtk-greeter

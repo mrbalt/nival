@@ -1,0 +1,10 @@
+#!/bin/sh
+# Nival wobbly effects (jelly windows, genie minimize, crumble on close).
+# Falls back to the system picom if ours crashes. To go back for good: delete this file.
+B="$HOME/.local/lib/nival-wobbly/picom"
+[ -x "$B" ] || exec /usr/bin/picom "$@"
+"$B" "$@"
+r=$?
+case $r in 0|129|130|137|143) exit $r ;; esac
+echo "wobbly picom stopped ($r), using the system one" >&2
+exec /usr/bin/picom "$@"

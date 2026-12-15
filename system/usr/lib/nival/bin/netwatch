@@ -1,0 +1,9 @@
+#!/bin/sh
+# Live list of programs with network connections (your own apps are named)
+while :; do
+    out=$(netstat -tunp 2>/dev/null | awk '$5 !~ /^(127\.|::1|0\.0\.0\.0|:::)/ && NR > 2 {
+        p = $NF; if (p == "-") p = "(system)"; sub(/^[0-9]+\//, "", p); print p "\t" $5 }' | sort | uniq -c)
+    clear; echo "Apps talking to the network   (Ctrl+C to close)"; echo
+    printf '%s\n' "${out:-  nothing right now}"
+    sleep 3
+done

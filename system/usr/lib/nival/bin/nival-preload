@@ -1,0 +1,82 @@
+#!/bin/sh
+# Make apps open faster: learn which apps you use, then load their files into spare RAM
+# shortly after login. That RAM still counts as free: the kernel drops it first when needed.
+#   nival-preload learn   watch new windows (event-driven, runs for the whole session)
+#   nival-preload load    load the most-used apps (run once, after login)
+#   nival-preload status  show what it has learned
+D="$HOME/.cache/nival-preload"; mkdir -p "$D"
+TOP=6
+
+children() { # a process and everything it started
+    ps -o pid,ppid | awk -v r="$1" 'NR > 1 { kid[$2] = kid[$2] " " $1 }
+        END { q = r; while (q != "") { split(q, a, " "); q = ""; for (i in a) { print a[i]; q = q " " kid[a[i]] } } }'
+}
+maps() { for p in "$@"; do awk '$6 ~ /^\// { print $6 }' "/proc/$p/maps" 2>/dev/null; done | sort -u; }
+
+capture() { # key  pid  [flatpak-app-id]
+    key=$1 pid=$2 app=$3 list="$D/$1.list"
+    if [ -n "$app" ]; then
+        a=$(flatpak info --show-location "$app" 2>/dev/null)/files
+        rt=$(flatpak info --show-runtime "$app" 2>/dev/null)
+        r=$(flatpak info --show-location "runtime/$rt" 2>/dev/null)/files
+        maps $(children "$pid") | sed -e "s#^/app/#$a/#" -e "s#^/usr/#$r/#" > "$list.new"
+    else
+        maps $(children "$pid") > "$list.new"
+    fi
+    # keep only real files, merged with what was learned before
+    cat "$list.new" "$list" 2>/dev/null | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done > "$list.tmp"
+    mv "$list.tmp" "$list"; rm -f "$list.new"
+    echo "$key" >> "$D/launches"
+}
+
+learn() {
+    seen=" "
+    nival-events -w | while read -r ev; do
+        sleep 6   # let the app finish starting, so its files are all loaded
+        while read -t 0.05 -r ev; do :; done   # one check covers a burst of window changes
+        # flatpak apps (Steam, the browser...)
+        flatpak ps --columns=pid,application 2>/dev/null | while read -r pid app; do
+            case $seen in *" $app "*) continue ;; esac
+            capture "$app" "$pid" "$app"; echo "$app" >> "$D/.seen"
+        done
+        # regular apps: the process that owns each new window
+        for id in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+            pid=$(xprop -id "$id" _NET_WM_PID 2>/dev/null | awk '{ print $3 }')
+            [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] || continue
+            exe=$(readlink "/proc/$pid/exe"); key=$(basename "$exe")
+            # sandboxed apps report a pid from inside their sandbox: make sure it really is this window's program
+            cls=$(xprop -id "$id" WM_CLASS 2>/dev/null | tr 'A-Z' 'a-z')
+            case $cls in *"\"$(printf %.4s "$key" | tr 'A-Z' 'a-z')"*) ;; *) continue ;; esac
+            case $key in bwrap|flatpak*|tint2|yad|rofi|dunst|picom|jwm) continue ;; esac
+            case $seen in *" $key "*) continue ;; esac
+            grep -qx "$key" "$D/.seen" 2>/dev/null && continue
+            capture "$key" "$pid"; echo "$key" >> "$D/.seen"
+        done
+        seen=" $(tr '\n' ' ' < "$D/.seen" 2>/dev/null) "
+    done
+}
+
+top() { # most-launched apps first; old history counts less (last 200 launches only)
+    tail -n 200 "$D/launches" 2>/dev/null | sort | uniq -c | sort -rn | awk '{ print $2 }' | head -n "$TOP"
+}
+
+load() {
+    grep -q '^lite' /run/nival-perf 2>/dev/null && exit 0          # weak PC: RAM is precious
+    [ -e "$HOME/.config/modern/no-preload" ] && exit 0
+    avail=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+    [ "$avail" -ge 1200 ] || exit 0
+    budget=$((avail / 4))                                           # never more than 1/4 of free RAM
+    for k in $(top); do cat "$D/$k.list" 2>/dev/null; done | awk '!s[$0]++' |
+        while read -r f; do
+            sz=$(stat -c %s "$f" 2>/dev/null) || continue
+            used=$((${used:-0} + sz / 1048576)); [ "$used" -le "$budget" ] || break
+            echo "$f"
+        done | nice -n 19 ionice -c 3 nival-prefetch
+}
+
+case $1 in
+    learn) rm -f "$D/.seen"; learn ;;
+    load) load ;;
+    status) echo "Most used apps (loaded after login):"; top | sed 's/^/  /' ;;
+    *) echo "usage: nival-preload learn | load | status"; exit 1 ;;
+esac

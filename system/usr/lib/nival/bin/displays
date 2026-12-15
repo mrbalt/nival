@@ -1,0 +1,14 @@
+#!/bin/sh
+# Super+P / display key: choose how to use a second screen.
+set -- $(xrandr | awk '/ connected/ { print $1 }')
+main=$1; ext=$2
+[ -n "$ext" ] || { notify-send -a osd -i video-display "Only one screen connected" "Plug in a monitor first."; exit 0; }
+c=$(printf 'Extend to the right\nMirror\nOnly %s (external)\nOnly %s (this screen)\n' "$ext" "$main" | rofi -dmenu -i -no-custom -p "Screens" -font "Inter 12" \
+    -theme-str 'window { width: 360px; } inputbar { enabled: false; } listview { lines: 4; }') || exit 0
+case $c in
+    Extend*) xrandr --output "$main" --auto --primary --output "$ext" --auto --right-of "$main" ;;
+    Mirror)  xrandr --output "$main" --auto --primary --output "$ext" --auto --same-as "$main" ;;
+    *external*) xrandr --output "$ext" --auto --primary --output "$main" --off ;;
+    *) xrandr --output "$main" --auto --primary --output "$ext" --off ;;
+esac
+sleep 1; pkill -x tint2; "/usr/lib/nival/bin/modern-panels" >/dev/null 2>&1 &

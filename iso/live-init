@@ -1,0 +1,59 @@
+#!/bin/sh
+# Nival live boot: find the stick, mount the system image read-only, put a RAM layer on top, start it.
+/bin/busybox mkdir -p /proc /sys /dev /tmp /bin /sbin /usr/bin /usr/sbin /run /newroot
+/bin/busybox --install -s
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o mode=755 tmpfs /run
+mkdir -p /run/nival/iso /run/nival/host /run/nival/sfs /run/nival/rw
+for m in loop squashfs overlay isofs vfat exfat ntfs3 ext4 nls_cp437 nls_utf8 xhci_pci ehci_pci ohci_pci usb_storage uas \
+         sd_mod sr_mod ahci nvme mmc_block sdhci_pci virtio_pci virtio_blk virtio_scsi; do modprobe -q $m; done
+
+# the Nival stick or DVD itself (written straight to it)
+direct() {
+    for d in /dev/sr* /dev/sd* /dev/nvme*n* /dev/mmcblk* /dev/vd*; do
+        [ -b "$d" ] && mount -r "$d" /run/nival/iso 2>/dev/null || continue
+        [ -f /run/nival/iso/nival/system.sfs ] && { found=$d; return 0; }
+        umount /run/nival/iso
+    done
+    return 1
+}
+# the ISO as a file on another stick (Ventoy and similar): look for *.iso near the top
+in_iso_file() {
+    for d in $(blkid | awk -F: '/TYPE="(exfat|vfat|ntfs|ntfs3|ext4|ext3|ext2)"/ { print $1 }'); do
+        mount -r "$d" /run/nival/host 2>/dev/null || mount -t ntfs3 -r "$d" /run/nival/host 2>/dev/null || continue
+        for f in /run/nival/host/*[Nn]ival*.iso /run/nival/host/*/*[Nn]ival*.iso /run/nival/host/*.iso /run/nival/host/*/*.iso; do
+            [ -f "$f" ] && mount -o ro,loop "$f" /run/nival/iso 2>/dev/null || continue
+            [ -f /run/nival/iso/nival/system.sfs ] && { found="$f"; return 0; }
+            umount /run/nival/iso
+        done
+        umount /run/nival/host
+    done
+    return 1
+}
+
+found=; try=0
+while [ -z "$found" ] && [ $try -lt 30 ]; do
+    cat /sys/bus/*/devices/*/modalias 2>/dev/null | sort -u | xargs -r -n1 modprobe -q 2>/dev/null
+    mdev -s 2>/dev/null
+    direct && break
+    [ $try -ge 2 ] && in_iso_file && break
+    sleep 1; try=$((try+1))
+done
+[ -n "$found" ] || { echo "Nival: the system image was not found. Type exit to restart."; sh; reboot -f; }
+
+sfs=/run/nival/iso/nival/system.sfs
+# boot option "toram": copy the system into memory, so the stick can be removed
+if grep -qw toram /proc/cmdline; then
+    echo "Nival: copying the system into memory..."
+    mkdir -p /run/nival/ram && mount -t tmpfs -o size=75% tmpfs /run/nival/ram &&
+        cp "$sfs" /run/nival/ram/ && sfs=/run/nival/ram/system.sfs
+fi
+
+mount -t squashfs -o ro,loop "$sfs" /run/nival/sfs &&
+mount -t tmpfs -o size=80%,mode=755 tmpfs /run/nival/rw && mkdir /run/nival/rw/up /run/nival/rw/work &&
+mount -t overlay -o lowerdir=/run/nival/sfs,upperdir=/run/nival/rw/up,workdir=/run/nival/rw/work overlay /newroot ||
+{ echo "Nival: could not start the live system."; sh; reboot -f; }
+echo live > /run/nival/mode
+for m in run dev proc sys; do mkdir -p /newroot/$m; mount -o move /$m /newroot/$m; done
+exec switch_root /newroot /sbin/init

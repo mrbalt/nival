@@ -1,0 +1,4 @@
+#!/bin/sh
+# All terminal windows share one kitty: each extra window costs ~0 MB instead of ~60 MB.
+# Scripts that wait for the terminal to close still work.
+exec /usr/bin/kitty --single-instance --wait-for-single-instance-window-close "$@"

@@ -1,0 +1,81 @@
+#!/bin/sh
+# desktop helpers stay on the small default allocator (see .xinitrc); apps they open get it back
+export NIVAL_LD_PRELOAD="${LD_PRELOAD:-$NIVAL_LD_PRELOAD}"; unset LD_PRELOAD
+pkill -x dunst
+pkill -f dock-drag
+pkill -f "xinput test-xi2"
+pkill -f super-tap
+pkill -x nival-events
+pkill -f 'nival-preload learn'
+pkill -f dock-preview
+pkill -f dock-hide
+pkill -f dock-fit
+pkill -f bin/portal-watch
+# Wi-Fi name lookups: NetworkManager's dnsmasq helper does not start here, so websites never resolve.
+# Use the network's own DNS servers directly instead (runs once; does nothing when already switched).
+if grep -qs '^dns=dnsmasq' /etc/NetworkManager/conf.d/nival-dns.conf; then
+    doas sh -c "printf '[main]\\ndns=default\\n' > /etc/NetworkManager/conf.d/nival-dns.conf; rc-service networkmanager restart" >/dev/null 2>&1 &
+fi
+w="$HOME/Pictures/Wallpapers/current"; [ -f "$w" ] || w=/usr/share/backgrounds/nival/glass.png
+feh --no-fehbg --bg-fill "$w"
+sleep 1 # wallpaper
+pkill -x tint2; pkill -x picom; sleep 0.3
+PC="$HOME/.config/modern/picom.conf"
+if grep -q "^lite" /run/nival-perf 2>/dev/null; then "/usr/lib/nival/bin/picom-lite" && PC="$HOME/.config/modern/picom-lite.conf"; fi
+picom --config "$PC" >/dev/null 2>&1 &
+sleep 0.5
+pkill -f "xinput test-xi2"
+pkill -f super-tap
+pkill -x nival-events
+"/usr/lib/nival/bin/super-tap" >/dev/null 2>&1 &
+"/usr/lib/nival/bin/dock-drag" >/dev/null 2>&1 &
+"/usr/lib/nival/bin/dock-fit" >/dev/null 2>&1 &
+command -v dunst >/dev/null && { dunst >/dev/null 2>&1 & }
+pgrep -f bin/warmup >/dev/null || { setsid "/usr/lib/nival/bin/warmup" >/dev/null 2>&1 & }
+grep -q "^HIDE=FALSE" "$HOME/.config/modern/settings.env" 2>/dev/null || "/usr/lib/nival/bin/dock-hide" >/dev/null 2>&1 &
+sh "$HOME/.config/modern/session.sh" >/dev/null 2>&1
+"/usr/lib/nival/bin/dock-preview" >/dev/null 2>&1 &
+"/usr/lib/nival/bin/boot-times" >/dev/null 2>&1 &
+# learn which apps you use; once per login, load them into spare RAM so they open faster
+"/usr/lib/nival/bin/nival-preload" learn >/dev/null 2>&1 &
+mk="${XDG_RUNTIME_DIR:-/tmp}/preload.done"
+[ -e "$mk" ] || { touch "$mk"; (sleep 45; "/usr/lib/nival/bin/nival-preload" load) >/dev/null 2>&1 & }
+# apps picked in the first-boot setup: install them once, with a progress window
+q="$HOME/.config/modern/install-on-login"
+if [ -s "$q" ]; then
+    ( i=0; until curl -s -m 3 -o /dev/null https://dl.flathub.org || [ $i -ge 30 ]; do sleep 2; i=$((i + 1)); done
+      ids=$(cat "$q"); rm -f "$q"
+      flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
+      "/usr/lib/nival/bin/install-progress" "your apps" $ids ) >/dev/null 2>&1 &
+fi
+# Obscurant: the ISO ships only the browser; its runtime downloads from Flathub the first time
+b=/usr/share/nival/obscurant.flatpak
+if [ -f "$b" ] && ! flatpak info org.nival.Obscurant >/dev/null 2>&1 && ! pgrep -f "install.*obscurant.flatpak" >/dev/null; then
+    ( i=0; until curl -s -m 3 -o /dev/null https://dl.flathub.org || [ $i -ge 150 ]; do sleep 4; i=$((i + 1)); done
+      notify-send -i /usr/share/nival/obscurant.png "Setting up Obscurant" "Downloading the browser's parts (~500 MB). You'll get a note when it's ready."
+      flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      if flatpak install --user -y --noninteractive "$b" >"$HOME/.cache/obscurant-setup.log" 2>&1; then
+          notify-send -i /usr/share/nival/obscurant.png "Obscurant is ready" "Press Super+B to start browsing."
+      else
+          notify-send -u critical "Obscurant could not be set up" "Check the internet connection; it will try again at the next login."
+      fi ) >/dev/null 2>&1 &
+fi
+# pops up the Wi-Fi sign-in window when a network wants you to sign in first
+"/usr/lib/nival/bin/portal-watch" >/dev/null 2>&1 &
+# live USB: once per boot, a welcome window with what people come for (Wi-Fi, installing).
+# Before this there was no way to reach the installer except the app menu.
+wm="${XDG_RUNTIME_DIR:-/tmp}/welcome.done"
+if [ "$(cat /run/nival/mode 2>/dev/null)" = live ] && [ ! -e "$wm" ]; then
+    touch "$wm"
+    ( sleep 3
+      while :; do
+          yad --title="Welcome to Nival" --window-icon=/usr/share/nival/logo-white.png --center --width=480 \
+              --text="<big><b>Welcome to Nival</b></big>\n\nNival is running from the USB stick. Nothing on this PC has been changed.\n\nConnect to Wi-Fi to get the Obscurant browser, or install Nival on this PC.\n(Both are also in the arrow menu on the dock.)" \
+              --button="Connect to Wi-Fi:2" --button="Install Nival:0" --button="Just try it:1"
+          case $? in
+              2) "/usr/lib/nival/bin/wifi" ;;
+              0) exec doas /usr/lib/nival/nival-installer.py ;;
+              *) break ;;
+          esac
+      done ) >/dev/null 2>&1 &
+fi

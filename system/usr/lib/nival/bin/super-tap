@@ -1,0 +1,10 @@
+#!/bin/sh
+# Open the app menu when Super is tapped on its own (133/134 = left/right Super),
+# and the dock menu on right-click. Event-driven: one line per key or click, nothing while idle.
+nival-events -k -b | awk -v bin="${0%/*}" '
+$1 == "bp" && $2 == 3 { r3 = 1; alone = 0; next }
+$1 == "br" && $2 == 3 { if (r3) { r3 = 0; system(bin "/dock-rclick &") } next }
+$1 == "bp" { alone = 0; next }
+$1 == "kp" { alone = ($2 == 133 || $2 == 134); next }
+$1 == "kr" && ($2 == 133 || $2 == 134) && alone { alone = 0; system(bin "/appmenu >/dev/null 2>&1 &") }
+'

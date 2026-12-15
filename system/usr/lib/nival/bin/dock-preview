@@ -1,0 +1,62 @@
+#!/bin/sh
+# Show a thumbnail when the mouse rests on an open window's dock icon
+d="${XDG_RUNTIME_DIR:-/tmp}/preview"; mkdir -p "$d"
+shown= viewer=
+# force-close every preview window, including any left over
+hide() { pkill -9 -f "class=dockpreview" 2>/dev/null; viewer= shown=; }
+trap "hide; exit" TERM INT HUP
+hide
+windows() {
+    for id in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+        p=$(xprop -id "$id" WM_CLASS _NET_WM_WINDOW_TYPE _NET_WM_STATE 2>/dev/null)
+        case $p in *TYPE_DOCK*|*SKIP_TASKBAR*|*dockpreview*) ;; *) echo "$id" ;; esac
+    done
+}
+# lowest mouse height that can be over a dock: 70 px above the shortest screen's bottom
+Z=$(xrandr --current | awk '/ connected/ && match($0, /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/) {
+    split(substr($0, RSTART, RLENGTH), g, /[x+]/); b = g[2] + g[4]; if (!m || b < m) m = b } END { print m - 70 }')
+# event-driven: wakes only while the mouse moves in the bottom 70 px (plus once when it leaves)
+nival-events -z $Z -r 80 | while read -r ev X Y; do
+    [ "$ev" = m ] || continue
+    want=
+    D_WIDTH=
+    if [ ! -e "$HOME/.config/modern/no-preview" ]; then
+        eval "$(xdotool search --onlyvisible --class tint2 2>/dev/null | head -1 | xargs -r -I{} xdotool getwindowgeometry --shell {} | sed 's/^/D_/')"
+        if [ -n "$D_WIDTH" ] && [ "$Y" -ge "$D_Y" ] && [ "$Y" -le $((D_Y + D_HEIGHT + 10)) ]; then
+            before=$(sed -n 's/^panel_items = \([^T]*\)T.*/\1/p' "$HOME/.config/modern/plasma.tint2rc")
+            pins=$(grep -c '^launcher_item_app' "$HOME/.config/modern/plasma.tint2rc")
+            start=14
+            case $before in *L*) start=$((start + pins * 48)) ;; esac
+            case $before in *C*) start=$((start + D_WIDTH - 28 - pins * 48 - (D_WIDTH - 416) / 60 * 50)) ;; esac
+            off=$((X - D_X - start))
+            if [ "$off" -ge 0 ]; then
+                [ "$off" -lt $(((D_WIDTH - 416) / 60 * 50)) ] && want=$(windows | sed -n "$((off / 50 + 1))p")
+            fi
+        fi
+    fi
+    if [ "$want" != "$shown" ]; then
+        hide
+        if [ -n "$want" ]; then
+            # label: app name, which copy this is, and the window title
+            app=$(xprop -id "$want" WM_CLASS | awk -F'"' '{ print $4 }')
+            total=0 num=0
+            for id in $(windows); do
+                [ "$(xprop -id "$id" WM_CLASS | awk -F'"' '{ print $4 }')" = "$app" ] || continue
+                total=$((total + 1)); [ "$id" = "$want" ] && num=$total
+            done
+            [ "$total" -gt 1 ] && app="$app $num of $total"
+            title=$(xdotool getwindowname "$want" 2>/dev/null | cut -c1-34 | tr -d '%\\@')
+            # minimized windows cannot be captured: reuse the last picture
+            maim -u -i "$want" "$d/$want.tmp.png" 2>/dev/null &&
+                magick "$d/$want.tmp.png" -resize "$(cat "$HOME/.config/modern/preview-width" 2>/dev/null || echo 320)x260" -background "#07080c" -gravity north -extent "$(cat "$HOME/.config/modern/preview-width" 2>/dev/null || echo 320)x" -gravity south -splice 0x48 -font /usr/share/fonts/inter/Inter.ttc -pointsize 14 -fill white -annotate +0+6 "$app\n$title" -bordercolor '#3c3e48' -border 2 "$d/$want.png" 2>/dev/null
+            rm -f "$d/$want.tmp.png"
+            if [ -f "$d/$want.png" ]; then
+                set -- $(magick identify -format '%w %h' "$d/$want.png")
+                timeout -s KILL 12 yad --class=dockpreview --name=dockpreview --picture --filename="$d/$want.png" --size=orig --no-buttons --undecorated --skip-taskbar --on-top --no-focus --borders=0 --geometry="$1x$2+$((X - $1 / 2))+$((D_Y + D_HEIGHT + 10 - $2 - 80))" >/dev/null 2>&1 &
+                viewer=$!
+            fi
+            shown=$want
+        fi
+    fi
+    unset D_WIDTH
+done

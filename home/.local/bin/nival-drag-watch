@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts the drag animation when the left button goes down on the dock. Sleeps otherwise.
+nival-events -b | while read -r ev btn x y; do
+    [ "$ev" = bp ] && [ "$btn" = 1 ] || continue
+    eval "$(xdotool getmouselocation --shell)"; mx=$X my=$Y
+    w=$(xdotool search --onlyvisible --class tint2 2>/dev/null | head -1)
+    [ -n "$w" ] || continue
+    eval "$(xdotool getwindowgeometry --shell "$w")"
+    [ "$mx" -ge "$X" ] && [ "$mx" -le $((X + WIDTH)) ] && [ "$my" -ge "$Y" ] && [ "$my" -le $((Y + HEIGHT + 10)) ] || continue
+    pgrep -f '[l]ocal/bin/nival-drag-anim' >/dev/null || "$HOME/.local/bin/nival-drag-anim" &
+done

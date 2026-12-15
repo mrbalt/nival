@@ -1,0 +1,47 @@
+#!/bin/sh
+# Show the dock only when the mouse touches the bottom edge of a screen, on that screen.
+# Event-driven: sleeps unless the mouse is near a bottom edge; a 2-second tick catches changes.
+layout() { xrandr --current | awk '/ connected/ && match($0, /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/) {
+    split(substr($0, RSTART, RLENGTH), g, /[x+]/); printf "%d:%d:%d:%d ", g[3], g[4], g[1], g[2] }'; }
+at() { # screen under $1 $2: sets MX MW BOT
+    for m in $SCR; do IFS=: read -r x y w h <<E
+$m
+E
+        [ $1 -ge $x ] && [ $1 -lt $((x + w)) ] && [ $2 -ge $y ] && [ $2 -lt $((y + h)) ] && { MX=$x MW=$w BOT=$((y + h)); return 0; }
+    done; return 1
+}
+docks() { for w in $(xdotool search --pid "$pid" 2>/dev/null); do
+    xprop -id "$w" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -q DOCK && echo "$w"; done; }
+show() { # on the screen described by MX MW BOT
+    for w in $(docks); do
+        eval "$(xdotool getwindowgeometry --shell "$w")"
+        xdotool windowmap "$w" windowmove "$w" $((MX + (MW - WIDTH) / 2)) $((BOT - HEIGHT - 10))
+    done; shown=1 on=$MX:$BOT
+}
+hide() { for w in $(docks); do xdotool windowunmap "$w"; done; shown=0 on=; }
+while :; do          # starts over whenever the screens change
+SCR=$(layout)
+Z=99999
+for m in $SCR; do IFS=: read -r x y w h <<E
+$m
+E
+    [ $((y + h - 90)) -lt $Z ] && Z=$((y + h - 90)); done
+shown=0 on= prev=
+{ echo t; nival-events -z $Z -r 30 -t 2000; } | while read -r ev a b; do
+    pid=$(pgrep -n -x tint2) || continue
+    if [ "$ev" = t ]; then
+        [ "$(layout)" = "$SCR" ] || { hide; pkill -f "nival-events -z $Z -r 30"; break; }
+        [ "$pid" = "$prev" ] && continue
+        prev=$pid; sleep 0.5; hide; continue
+    fi
+    [ "$ev" = m ] || continue
+    [ "$pid" != "$prev" ] && { prev=$pid; hide; }
+    at "$a" "$b" || continue
+    if [ "$b" -ge $((BOT - 3)) ]; then
+        [ "$on" = "$MX:$BOT" ] || show
+    elif [ $shown = 1 ]; then
+        { [ "$on" != "$MX:$BOT" ] || [ "$b" -lt $((BOT - 90)) ]; } && hide
+    fi
+done
+    sleep 1
+done

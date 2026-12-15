@@ -1,0 +1,12 @@
+#!/bin/sh
+# One-screen summary: a single CPU percentage plus memory, disk, network and GPU
+cpu() { awk '/^cpu /{ print $2+$3+$4+$6+$7+$8, $2+$3+$4+$5+$6+$7+$8 }' /proc/stat; }
+net() { awk -F'[: ]+' '/eth|wlan|enp/ { r += $3; t += $11 } END { print r + 0, t + 0 }' /proc/net/dev; }
+set -- $(cpu); b0=$1 t0=$2; set -- $(net); r0=$1 x0=$2; sleep 1
+set -- $(cpu); b1=$1 t1=$2; set -- $(net); r1=$1 x1=$2
+pc=$(( t1 > t0 ? 100 * (b1 - b0) / (t1 - t0) : 0 ))
+mem=$(free -m | awk '/^Mem/{ printf "%d%%  (%d of %d MB)", $3 * 100 / $2, $3, $2 }')
+disk=$(df -h / | awk 'NR==2{ print $5 "  (" $3 " of " $2 ")" }')
+yad --title="System" --window-icon=utilities-system-monitor --center --width=560 --text-align=left \
+    --text="<span size='xx-large'><b>CPU   ${pc}%</b></span>\n\n<span size='x-large'>Memory   $mem\nDisk   $disk\nNetwork   $(( (r1 - r0) / 1024 )) KB/s down,  $(( (x1 - x0) / 1024 )) KB/s up\nGPU   virtual (usage not reported by the VM)</span>" \
+    --button="Graphs and tasks:mate-system-monitor" --button=Close:0

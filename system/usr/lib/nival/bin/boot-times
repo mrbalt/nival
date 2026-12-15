@@ -1,0 +1,22 @@
+#!/bin/sh
+# Records how long this boot took (run once by the desktop at login), or prints the last result.
+F="$HOME/.cache/boot-times"
+[ "$1" = show ] && { cat "$F" 2>/dev/null || echo "No measurement yet. Log out and back in."; exit 0; }
+st() { awk '{ printf "%.1f", $22 / 100 }' "/proc/$1/stat" 2>/dev/null; }
+ls_pid=$(pidof lightdm | tr ' ' '\n' | sort -n | head -1)
+sess=$(pgrep -x dbus-run-sessio 2>/dev/null | head -1); [ -n "$sess" ] || sess=$(pgrep -f dbus-run-session | head -1)
+sleep 3   # let the dock finish appearing
+now=$(awk '{ print $1 }' /proc/uptime)
+login=$(st "$ls_pid"); s=$(st "$sess")
+# only valid right after login; later runs would count the whole time you were logged in
+[ -n "$s" ] && awk -v a="$s" -v b="$now" 'BEGIN { exit !(b - a > 120) }' && exit 0
+{ echo "Measured $(date '+%b %d, %I:%M %p')"
+  echo
+  echo "Power on to login screen:   ${login:-?} s"
+  [ -n "$s" ] && echo "Login to desktop ready:     $(awk -v a="$s" -v b="$now" 'BEGIN { printf "%.1f", b - a - 3 }') s"
+  echo
+  echo "Kernel: $(uname -r)"
+  echo "Storage: $(cat /run/nival-storage 2>/dev/null || echo 'not checked')"
+  echo "Hardware mode: $(cat /run/nival-perf 2>/dev/null || echo 'not checked')"
+  grep -q 'mitigations=off' /proc/cmdline && echo "Max speed: ON (CPU protections off)" || echo "Max speed: off"
+} > "$F"

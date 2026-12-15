@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Touchscreen for Nival: keeps touch and pen on the laptop screen, and adds finger gestures.
+  3 fingers up: app menu     3 down: show desktop     3 left / right: switch windows
+  4 fingers (tap or swipe): quick settings            hold one finger still, then lift: right-click
+Gestures are off while a full-screen app (a game) is in front, so its own touch controls work.
+  nival-touch map   only pin touch to the laptop screen"""
+import ctypes as c, os, re, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+
+def out(*a):
+    return subprocess.run(a, capture_output=True, text=True).stdout
+
+def devices():
+    return [n for n in out("xinput", "list", "--name-only").splitlines() if re.search(r"(Finger|Pen|Touchscreen)", n, re.I)]
+
+def map_screen():
+    m = re.search(r"^((?:eDP|LVDS|DSI)\S*) connected", out("xrandr"), re.M)
+    if m:
+        for d in devices():
+            subprocess.run(["xinput", "map-to-output", d, m.group(1)], capture_output=True)
+
+def classify(tracks, span, held):
+    """tracks: [(dx, dy)] per finger, in device units; span: (width, height); held: seconds"""
+    n = len(tracks)
+    dx = sum(t[0] for t in tracks) / n / span[0]
+    dy = sum(t[1] for t in tracks) / n / span[1]
+    if n >= 4: return "quick"
+    if n == 3:
+        if max(abs(dx), abs(dy)) < 0.08: return None
+        if abs(dx) > abs(dy): return "next" if dx < 0 else "previous"
+        return "menu" if dy < 0 else "desktop"
+    if n == 1 and held >= 0.6 and abs(dx) < 0.015 and abs(dy) < 0.02: return "rightclick"
+    return None
+
+def fullscreen():
+    w = re.search(r"0x[0-9a-f]+", out("xprop", "-root", "_NET_ACTIVE_WINDOW"))
+    return bool(w) and "FULLSCREEN" in out("xprop", "-id", w.group(0), "_NET_WM_STATE")
+
+def act(g):
+    if fullscreen(): return
+    cmd = {"menu": [HOME + "/.local/bin/nival-apps"], "quick": [HOME + "/.local/bin/nival-quick"],
+           "desktop": ["xdotool", "key", "super+d"], "next": ["xdotool", "key", "alt+Tab"],
+           "previous": ["xdotool", "key", "alt+shift+Tab"], "rightclick": ["xdotool", "click", "3"]}[g]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+class Valuators(c.Structure):
+    _fields_ = [("mask_len", c.c_int), ("mask", c.POINTER(c.c_ubyte)), ("values", c.POINTER(c.c_double))]
+class Raw(c.Structure):
+    _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int), ("display", c.c_void_p),
+                ("extension", c.c_int), ("evtype", c.c_int), ("time", c.c_ulong), ("deviceid", c.c_int),
+                ("sourceid", c.c_int), ("detail", c.c_int), ("flags", c.c_int), ("valuators", Valuators),
+                ("raw_values", c.POINTER(c.c_double))]
+class Cookie(c.Structure):
+    _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int), ("display", c.c_void_p),
+                ("extension", c.c_int), ("evtype", c.c_int), ("cookie", c.c_uint), ("data", c.c_void_p)]
+class Event(c.Union):
+    _fields_ = [("cookie", Cookie), ("pad", c.c_long * 24)]
+class Mask(c.Structure):
+    _fields_ = [("deviceid", c.c_int), ("mask_len", c.c_int), ("mask", c.POINTER(c.c_ubyte))]
+
+def listen():
+    finger = next((d for d in devices() if "pen" not in d.lower()), None)
+    if not finger: return
+    ranges = re.findall(r"Range: ([\d.]+) - ([\d.]+)", out("xinput", "list", "--long", finger))
+    span = [float(ranges[i][1]) - float(ranges[i][0]) for i in (0, 1)]
+    X, Xi = c.CDLL("libX11.so.6"), c.CDLL("libXi.so.6")
+    X.XOpenDisplay.restype = c.c_void_p
+    X.XDefaultRootWindow.argtypes = [c.c_void_p]; X.XDefaultRootWindow.restype = c.c_ulong
+    X.XNextEvent.argtypes = [c.c_void_p, c.c_void_p]
+    X.XGetEventData.argtypes = X.XFreeEventData.argtypes = [c.c_void_p, c.c_void_p]
+    X.XFlush.argtypes = [c.c_void_p]
+    Xi.XIQueryVersion.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p]
+    Xi.XISelectEvents.argtypes = [c.c_void_p, c.c_ulong, c.c_void_p, c.c_int]
+    d = X.XOpenDisplay(None)
+    major, minor = c.c_int(2), c.c_int(2)
+    Xi.XIQueryVersion(d, c.byref(major), c.byref(minor))
+    bits = (c.c_ubyte * 4)()
+    for ev in (22, 23, 24):                       # raw touch begin, update, end: nothing else wakes us
+        bits[ev >> 3] |= 1 << (ev & 7)
+    m = Mask(1, 4, bits)                          # all master devices
+    Xi.XISelectEvents(d, X.XDefaultRootWindow(d), c.byref(m), 1)
+    X.XFlush(d)
+    down, done, most, start, event = {}, [], 0, 0, Event()
+    while True:
+        X.XNextEvent(d, c.byref(event))
+        k = event.cookie
+        if k.type != 35 or not X.XGetEventData(d, c.byref(k)): continue
+        r = c.cast(k.data, c.POINTER(Raw)).contents
+        t, ev = r.detail, r.evtype
+        xy, n = [None, None], 0
+        for axis in range(min(r.valuators.mask_len * 8, 2)):
+            if r.valuators.mask[axis >> 3] & (1 << (axis & 7)):
+                xy[axis] = r.raw_values[n]; n += 1
+        X.XFreeEventData(d, c.byref(k))
+        if ev == 22:
+            if not down: done, most, start = [], 0, time.time()
+            down[t] = [xy, list(xy)]
+            most = max(most, len(down))
+            continue
+        if t not in down: continue
+        first, last = down[t]
+        for axis in (0, 1):
+            if xy[axis] is not None:
+                last[axis] = xy[axis]
+                if first[axis] is None: first[axis] = xy[axis]
+        if ev == 24:
+            done.append(tuple((last[a] or 0) - (first[a] or 0) for a in (0, 1)))
+            del down[t]
+            if not down and done:
+                g = classify(done if len(done) == most else done[:most], span, time.time() - start)
+                if g: act(g)
+
+if __name__ == "__main__":
+    map_screen()
+    if sys.argv[1:] != ["map"]:
+        listen()

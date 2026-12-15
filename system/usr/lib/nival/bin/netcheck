@@ -1,0 +1,46 @@
+#!/bin/sh
+# Network check: collects what Nival sees on the network and saves it on the USB stick
+# (its small NIVAL-EFI partition, file NETREPORT.TXT), so it can be read from another system.
+# Also keeps a copy in your home folder (netcheck.txt) and shows it in a window.
+out=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/netcheck.XXXXXX")
+{
+    date; echo "--- os"; head -1 /etc/os-release; echo "boot options: $(cat /proc/cmdline)"
+    echo "--- interfaces"; nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev; nmcli networking connectivity
+    echo "--- address and route"; ip -4 addr | grep inet; ip route
+    echo "--- resolv.conf"; cat /etc/resolv.conf
+    echo "--- ping an address"; ping -c2 -W3 8.8.8.8
+    echo "--- ping a name"; ping -c2 -W3 captive.apple.com
+    echo "--- web checks (status, redirect, name-lookup time)"
+    for u in http://ping.archlinux.org/nm-check.txt http://captive.apple.com http://connectivitycheck.gstatic.com/generate_204 \
+             https://connectivitycheck.gstatic.com/generate_204 http://neverssl.com http://example.com; do
+        echo "$u => $(curl -s -m 6 -o /dev/null -w '%{http_code} %{redirect_url} dns=%{time_namelookup}s' "$u")"
+    done
+    echo "--- what ping.archlinux.org returns"; curl -s -m 6 http://ping.archlinux.org/nm-check.txt | head -c 400; echo
+    echo "--- what captive.apple.com returns"; curl -s -m 6 http://captive.apple.com | head -c 400; echo
+    echo "--- the sign-in redirect, in full"; curl -s -m 6 -D - -o /dev/null http://example.com | head -12
+    echo "--- programs"; ps | grep -E 'dnsmasq|wpa_supp|NetworkMan|portal|rofi' | grep -v grep
+    echo "--- firewall"; nft list ruleset 2>&1 | head -25
+    echo "--- network messages"; (dmesg 2>/dev/null || doas dmesg 2>/dev/null) | grep -iE 'iwlwifi|wlp|wlan|firmware' | tail -12
+} > "$out" 2>&1
+
+saved=no
+dev=$(findfs LABEL=NIVAL-EFI 2>/dev/null)
+if [ -n "$dev" ]; then
+    r=$(doas sh -c "mkdir -p /run/nival-esp && mount '$dev' /run/nival-esp && cp '$out' /run/nival-esp/NETREPORT.TXT && sync && cmp -s '$out' /run/nival-esp/NETREPORT.TXT && echo saved; umount /run/nival-esp 2>/dev/null" 2>/dev/null)
+    [ "$r" = saved ] && saved=yes
+fi
+cp "$out" "$HOME/netcheck.txt" 2>/dev/null
+
+if [ "$saved" = yes ]; then
+    head="SAVED on the USB stick as NETREPORT.TXT. Restart into your other system and tell Claude to read it."
+else
+    head="Could NOT save to the USB stick (it was not found). The report is only in ~/netcheck.txt - read it out instead."
+fi
+{ echo "$head"; echo; cat "$out"; } > "$out.show"
+if command -v yad >/dev/null; then
+    yad --title="Network check" --window-icon=/usr/share/nival/logo-white.png --center --width=760 --height=560 \
+        --text-info --filename="$out.show" --fontname="monospace 10" --button=Close:0
+else
+    cat "$out.show"
+fi
+rm -f "$out" "$out.show"

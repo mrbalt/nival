@@ -1,0 +1,37 @@
+#!/bin/sh
+# install-progress "Name, Name" ID...  -> installs Flathub apps with a progress window
+names=$1; shift
+[ $# -gt 0 ] || exit 1
+R=${XDG_RUNTIME_DIR:-/tmp}; log="$R/install-$$.log"; rcf="$log.rc"; : > "$log"; rm -f "$rcf"
+setsid sh -c 'script -qfc "flatpak install --user -y flathub $*" /dev/null > "$0" 2>&1; echo $? > "$0.rc"' "$log" "$@" &
+job=$!
+feed() {
+    while [ ! -f "$rcf" ]; do
+        tr '\r' '\n' < "$log" | sed 's/\x1b[^a-zA-Z\\]*[a-zA-Z\\]//g; s/\x1b\]9;[^\\]*\\//g' | awk '
+            /(Installing|Updating) [0-9]+\/[0-9]+/ {
+                match($0, /[0-9]+\/[0-9]+/); split(substr($0, RSTART, RLENGTH), p, "/")
+                pc = 0; if (match($0, /[0-9]+%/)) pc = substr($0, RSTART, RLENGTH - 1)
+                sp = ""; if (match($0, /[0-9.]+ [kMG]?B\/s/)) sp = "   " substr($0, RSTART, RLENGTH)
+                step = p[1]; tot = p[2]; last = int(((step - 1) * 100 + pc) / tot)
+                txt = "Downloading part " step " of " tot "   " pc "%" sp }
+            END { if (txt == "") { print 2; print "# Getting ready..." } else { print (last > 99 ? 99 : last); print "# " txt } }'
+        sleep 0.4
+    done
+    echo 100; echo "# Finishing..."
+}
+feed | yad --progress --title="Installing" --window-icon=system-software-install --center --width=460 \
+    --text="<b>Installing $names</b>" --auto-close --no-escape \
+    --button="Details!utilities-terminal:kitty -e sh -c 'tail -f \"$log\"'" --button="Cancel:1"
+yrc=$?
+if [ ! -f "$rcf" ] && [ $yrc -ne 0 ]; then
+    pkill -f "flatpak install --user -y flathub $*"; kill -- -$job 2>/dev/null; kill $job 2>/dev/null
+    notify-send -i dialog-warning "Install cancelled" "$names"; rm -f "$log"; exit 1
+fi
+while [ ! -f "$rcf" ]; do sleep 0.3; done
+if [ "$(cat "$rcf")" = 0 ]; then
+    notify-send -i system-software-install "$names installed" "Find it in the app menu."; rm -f "$log" "$rcf"
+else
+    cp "$log" "$HOME/.cache/last-install.log"
+    notify-send -u critical -i dialog-error "Install failed: $names" "Details saved in ~/.cache/last-install.log"
+    rm -f "$log" "$rcf"; exit 1
+fi

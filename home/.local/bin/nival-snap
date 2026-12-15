@@ -1,0 +1,74 @@
+#!/bin/sh
+# Drag a window to an edge to snap it: sides = half, corners = quarter, top middle = full.
+# Drag a snapped window away to get its old size back.
+# Event-driven: sleeps until a mouse button is pressed or released.
+S="${XDG_RUNTIME_DIR:-/tmp}/nival-snap"; mkdir -p "$S"
+EDGE=16                     # how close to the edge counts, in pixels
+BL=3 BR=3 BT=40 BB=3        # window frame: left, right, title bar, bottom
+
+nap() { read -t "$1" _ <> "$S/nap" 2>/dev/null; }
+[ -p "$S/nap" ] || mkfifo "$S/nap"
+
+geom() { # sets X Y WIDTH HEIGHT for window $1
+    eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"
+}
+monitor() { # the screen under point $1 $2: sets MX MY MW MH
+    set -- $(xrandr --current | awk -v px="$1" -v py="$2" '
+        / connected/ && match($0, /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/) {
+            split(substr($0, RSTART, RLENGTH), g, /[x+]/)
+            if (px >= g[3] && px < g[3] + g[1] && py >= g[4] && py < g[4] + g[2]) { print g[3], g[4], g[1], g[2]; exit }
+        }')
+    MX=$1 MY=$2 MW=$3 MH=$4
+}
+place() { # window  frame-x frame-y frame-width frame-height
+    xdotool windowmove "$1" "$2" "$3" windowsize "$1" $(($4 - BL - BR)) $(($5 - BT - BB))
+}
+
+(sleep 3; "$HOME/.local/bin/nival-rescue") &
+nival-events -b | while read -r ev btn px py; do
+    [ "$ev" = bp ] && [ "$btn" = 1 ] || continue
+    nap 0.08            # let the window manager focus the clicked window first
+    win=$(xdotool getactivewindow 2>/dev/null) || continue
+    case $(xprop -id "$win" _NET_WM_WINDOW_TYPE 2>/dev/null) in *DOCK*|*DESKTOP*) continue ;; esac
+    geom "$win" || continue
+    ox=$X oy=$Y ow=$WIDTH oh=$HEIGHT
+    # the window manager grabs the mouse during a drag and hides the release,
+    # so watch the button itself, only while it is held
+    px='' py=''
+    eval "$("$HOME/.local/bin/nival-waitrelease")"
+    nap 0.1
+    "$HOME/.local/bin/nival-rescue" "$win"      # never leave a title bar off the top
+    geom "$win" || continue
+    # only a move counts: position changed, size did not
+    [ "$WIDTH" = "$ow" ] && [ "$HEIGHT" = "$oh" ] || continue
+    [ "$X" != "$ox" ] || [ "$Y" != "$oy" ] || continue
+    monitor "$px" "$py"
+    [ -n "$MW" ] || continue
+    rx=$((px - MX)) ry=$((py - MY)) hw=$((MW / 2)) hh=$((MH / 2))
+    cx=$((MW / 8)) cy=$((MH / 5))     # size of the corner zones
+    zone=''
+    if [ $rx -le $EDGE ]; then
+        zone=left; [ $ry -le $cy ] && zone=tl; [ $ry -ge $((MH - cy)) ] && zone=bl
+    elif [ $rx -ge $((MW - 1 - EDGE)) ]; then
+        zone=right; [ $ry -le $cy ] && zone=tr; [ $ry -ge $((MH - cy)) ] && zone=br
+    elif [ $ry -le $EDGE ]; then
+        zone=full; [ $rx -le $cx ] && zone=tl; [ $rx -ge $((MW - cx)) ] && zone=tr
+    elif [ $ry -ge $((MH - 1 - EDGE)) ]; then
+        [ $rx -le $cx ] && zone=bl; [ $rx -ge $((MW - cx)) ] && zone=br
+    fi
+    if [ -n "$zone" ]; then
+        [ -e "$S/$win" ] || echo "$ow $oh" > "$S/$win"
+        case $zone in
+            left)  place "$win" $MX $MY $hw $MH ;;
+            right) place "$win" $((MX + hw)) $MY $((MW - hw)) $MH ;;
+            full)  place "$win" $MX $MY $MW $MH ;;
+            tl)    place "$win" $MX $MY $hw $hh ;;
+            tr)    place "$win" $((MX + hw)) $MY $((MW - hw)) $hh ;;
+            bl)    place "$win" $MX $((MY + hh)) $hw $((MH - hh)) ;;
+            br)    place "$win" $((MX + hw)) $((MY + hh)) $((MW - hw)) $((MH - hh)) ;;
+        esac
+    elif [ -e "$S/$win" ]; then
+        read -r w h < "$S/$win"; rm -f "$S/$win"
+        xdotool windowsize "$win" "$w" "$h" windowmove "$win" $((px - w / 2)) $((Y - BT))
+    fi
+done

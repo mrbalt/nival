@@ -1,0 +1,51 @@
+backend = "glx";
+unredir-if-possible = true;
+vsync = true;
+corner-radius = 28;
+shadow = false;
+shadow-radius = 24;
+shadow-opacity = 0.45;
+shadow-offset-x = -24;
+shadow-offset-y = -18;
+frame-opacity = 0.92;
+blur-background-frame = false;
+blur-method = "none";
+blur-strength = 10;
+fading = false;
+rules = (
+  { match = "window_type = 'desktop'"; corner-radius = 0; shadow = false; },
+  { match = "class_g = 'Tint2'"; corner-radius = 24; shadow = false; animations = ( { triggers = ["show"]; preset = "fly-in"; direction = "down"; duration = 0.15; }, { triggers = ["hide"]; preset = "fly-out"; direction = "down"; duration = 0.15; } ); },
+  { match = "class_g = 'XTerm' || class_g = 'kitty'"; opacity = 0.88; },
+  { match = "window_type = 'combo' || window_type = 'dropdown_menu' || window_type = 'popup_menu' || window_type = 'menu' || window_type = 'tooltip' || window_type = 'utility' || override_redirect = true"; corner-radius = 12; opacity = 1; blur-background = false; animations = ( { triggers = ["open", "show"]; opacity = { duration = 0.08; start = 0; end = "window-raw-opacity"; }; }, { triggers = ["close", "hide"]; opacity = { duration = 0.06; start = "window-raw-opacity-before"; end = 0; }; } ); },
+  { match = "(class_g = 'Yad' || class_g = 'Pavucontrol' || class_g = 'Pcmanfm' || class_g = 'Mate-system-monitor') && !override_redirect"; opacity = 1; blur-background = false; },
+  { match = "class_g = 'Rofi'"; opacity = 1; corner-radius = 22; blur-background = false; },
+  { match = "class_g = 'Dunst'"; corner-radius = 18; blur-background = false; shadow = false; },
+  { match = "class_g = 'dockpreview'"; corner-radius = 12; animations = ( { triggers = ["open", "show"]; opacity = { duration = 0.10; start = 0; end = 1; }; } ); }
+);
+animations = (
+  { triggers = ["hide"];
+    scale-x = { duration = 0.25; start = 1; end = 0.65; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    scale-y = { duration = 0.25; start = 1; end = 0.65; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    offset-x = { duration = 0.25; start = 0; end = "1000 - window-x - window-width * 0.325"; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    offset-y = { duration = 0.25; start = 0; end = "1048 - window-y - window-height * 0.325"; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    opacity = { duration = 0.25; start = "window-raw-opacity-before"; end = 0; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    blur-opacity = "opacity";
+    shadow-opacity = "opacity";
+    shadow-scale-x = "scale-x"; shadow-scale-y = "scale-y";
+    shadow-offset-x = "offset-x"; shadow-offset-y = "offset-y";
+  },
+  { triggers = ["show"];
+    scale-x = { duration = 0.22; start = 0.65; end = 1; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    scale-y = { duration = 0.22; start = 0.65; end = 1; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    offset-x = { duration = 0.22; start = "1000 - window-x - window-width * 0.325"; end = 0; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    offset-y = { duration = 0.22; start = "1048 - window-y - window-height * 0.325"; end = 0; curve = "cubic-bezier(0.45, 0, 0.55, 1)"; };
+    opacity = { duration = 0.10; start = 0; end = "window-raw-opacity"; };
+    blur-opacity = "opacity";
+    shadow-opacity = "opacity";
+    shadow-scale-x = "scale-x"; shadow-scale-y = "scale-y";
+    shadow-offset-x = "offset-x"; shadow-offset-y = "offset-y";
+  },
+  { triggers = ["open"];     preset = "appear";    scale = 0.8;  duration = 0.12; },
+  { triggers = ["close"];    preset = "disappear"; scale = 0.8;  duration = 0.10; },
+  { triggers = ["geometry"]; preset = "geometry-change"; duration = 0.12; }
+);

@@ -1,0 +1,5 @@
+# plug in a USB stick or SD card and it appears under /media/<name> (Files shows it); unplug cleans up
+SUBSYSTEM=="block", ACTION=="add", ENV{DEVTYPE}=="partition", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_BUS}=="usb", RUN+="/usr/local/bin/nival-automount add %k"
+SUBSYSTEM=="block", ACTION=="add", ENV{DEVTYPE}=="partition", ENV{ID_FS_USAGE}=="filesystem", KERNEL=="mmcblk*", RUN+="/usr/local/bin/nival-automount add %k"
+SUBSYSTEM=="block", ACTION=="add", ENV{DEVTYPE}=="disk", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_BUS}=="usb", RUN+="/usr/local/bin/nival-automount add %k"
+SUBSYSTEM=="block", ACTION=="remove", KERNEL=="sd[a-z]*|mmcblk*", RUN+="/usr/local/bin/nival-automount remove %k"

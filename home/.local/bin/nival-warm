@@ -1,0 +1,7 @@
+#!/bin/sh
+# Load Settings' and Files' parts into spare memory soon after login, so their first open is quick.
+# The kernel drops this again if memory is needed. To turn off: delete ~/.config/modern/warm.list
+L="$HOME/.config/modern/warm.list"
+[ -f "$L" ] || exit 0
+[ "$(awk '/^MemAvailable/ {print int($2/1024)}' /proc/meminfo)" -ge 1500 ] || exit 0
+nice -n 19 ionice -c 3 nival-prefetch < "$L"

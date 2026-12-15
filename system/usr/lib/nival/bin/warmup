@@ -1,0 +1,12 @@
+#!/bin/sh
+# Reads the files of the most-used apps into RAM after login, at idle disk priority,
+# so the first launch does not wait on a slow drive. Skipped when RAM is short.
+sleep 25
+grep -q "^slow" /run/nival-storage 2>/dev/null || exit 0   # only needed on slow drives
+avail=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+[ "$avail" -gt 1200 ] || exit 0
+run() { ionice -c3 nice -n19 "$@" 2>/dev/null || nice -n19 "$@"; }
+for p in /usr/bin/kitty /usr/lib/kitty /usr/bin/pcmanfm /usr/bin/rofi /usr/bin/yad \
+         "$HOME/.local/share/flatpak/app/org.nival.Obscurant/current/active/files/Obscurant"; do
+    [ -e "$p" ] && run find "$p" -type f -size -200M -exec cat {} + > /dev/null
+done

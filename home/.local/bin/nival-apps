@@ -1,0 +1,8 @@
+#!/bin/sh
+# Show or hide the app menu. The dock hosts it, so this only pokes the dock; without a dock it runs here.
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+if [ "$1" != --here ] && pgrep -f '[l]ocal/bin/nival-dock$' >/dev/null; then
+    echo $$ > "$RUN/nival-apps.toggle"
+    exit 0
+fi
+exec python3 "$HOME/.local/lib/nival-glass/nival-apps.py" --here

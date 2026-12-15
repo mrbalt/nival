@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+"""App menu: favorites first, then every app. Enter launches; Alt+P or right-click pins/unpins on the dock."""
+import configparser, glob, os, re, shlex, subprocess, sys
+
+HOME = os.path.expanduser("~")
+if os.access(HOME + "/.local/bin/nival-apps", os.X_OK):
+    os.execv(HOME + "/.local/bin/nival-apps", ["nival-apps"])
+CONF = f"{HOME}/.config/modern/plasma.tint2rc"
+MARK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "appmenu.open")
+THEME = ("window { location: south; anchor: south; x-offset: 0; y-offset: -80px; width: 640px; } "
+         "listview { columns: 1; lines: 10; fixed-height: true; } "
+         "entry { placeholder: \"Search apps…\"; } "
+         "message { padding: 8px 4px 0 4px; } textbox { text-color: #8a91a3; }")
+
+def pinned():
+    out = []
+    for l in open(CONF):
+        if l.startswith("launcher_item_app"):
+            out.append(l.split("=", 1)[1].strip())
+    return out
+
+def set_pinned(paths):
+    lines = open(CONF).read().split("\n")
+    first = next(i for i, l in enumerate(lines) if l.startswith("launcher_item_app"))
+    rest = [l for l in lines if not l.startswith("launcher_item_app")]
+    # keep the position of the first launcher line
+    before = len([l for l in lines[:first] if not l.startswith("launcher_item_app")])
+    rest[before:before] = [f"launcher_item_app = {p}" for p in paths]
+    tmp = CONF + ".new"
+    open(tmp, "w").write("\n".join(rest))
+    os.replace(tmp, CONF)
+    subprocess.run(["pkill", "-x", "tint2"])   # dock-fit restarts it
+
+def apps():
+    found = {}
+    for d in ("/usr/share/applications", f"{HOME}/.local/share/applications", "/var/lib/flatpak/exports/share/applications",
+              f"{HOME}/.local/share/flatpak/exports/share/applications"):
+        for f in glob.glob(d + "/*.desktop"):
+            c = configparser.RawConfigParser(strict=False, interpolation=None)
+            c.optionxform = str
+            try:
+                c.read(f, encoding="utf-8")
+                e = c["Desktop Entry"]
+            except Exception:
+                continue
+            if e.get("Type") != "Application" or e.get("NoDisplay", "").lower() == "true" or e.get("Hidden", "").lower() == "true":
+                continue
+            if "JWM" in e.get("NotShowIn", "").split(";"):
+                continue
+            only = e.get("OnlyShowIn")
+            if only and "JWM" not in only.split(";") and "X-Generic" not in only:
+                continue
+            found[os.path.basename(f)] = dict(path=f, name=e.get("Name", os.path.basename(f)), icon=e.get("Icon", "application-x-executable"),
+                                              exec=e.get("Exec", ""), term=e.get("Terminal", "").lower() == "true")
+    return sorted(found.values(), key=lambda a: a["name"].lower())
+
+def launch(a):
+    cmd = re.sub(r"%[a-zA-Z%]", "", a["exec"]).strip()
+    if a["term"]:
+        cmd = f"kitty {cmd}"
+    env = dict(os.environ, LD_PRELOAD=os.environ.get("NIVAL_LD_PRELOAD", ""))   # apps get the fast allocator
+    subprocess.Popen(["sh", "-c", cmd], start_new_session=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+def main():
+    if subprocess.run(["pkill", "-x", "rofi"], capture_output=True).returncode == 0:
+        return
+    sel = 0
+    open(MARK, "w").close()
+    try:
+        while True:
+            pins = pinned()
+            al = apps()
+            al.sort(key=lambda a: (a["path"] not in pins, a["name"].lower()))
+            rows = []
+            for a in al:
+                star = "★  " if a["path"] in pins else ""
+                rows.append(f"{star}{esc(a['name'])}\0icon\x1f{a['icon']}")
+            r = subprocess.run(
+                ["rofi", "-dmenu", "-i", "-markup-rows", "-show-icons", "-no-custom", "-dpi", "126", "-p", "", "-font", "Inter 12",
+                 "-format", "i", "-selected-row", str(sel), "-kb-custom-1", "Alt+p",
+                 "-mesg", "★ on your dock  ·  right-click or Alt+P: pin / unpin", "-theme-str", THEME],
+                input="\n".join(rows), capture_output=True, text=True)
+            if r.returncode not in (0, 10) or not r.stdout.strip():
+                return
+            i = int(r.stdout.strip())
+            a = al[i]
+            if r.returncode == 10:
+                set_pinned([p for p in pins if p != a["path"]] if a["path"] in pins else pins + [a["path"]])
+                sel = 0 if a["path"] not in pins else i
+                continue
+            launch(a)
+            return
+    finally:
+        try:
+            os.remove(MARK)
+        except OSError:
+            pass
+
+main()

@@ -1,0 +1,209 @@
+#!/usr/bin/python3
+"""Wi-Fi sign-in window ("captive portal"): the page hotels, cafes and schools show before
+they let you online. A small web view with an address bar; closes itself once you're online.
+It says on screen what it sees (the line at the bottom), so problems can be read out and fixed.
+  portal [URL]      (no URL: the same check page Arch Linux uses; many networks, schools included, redirect it
+                     to their sign-in page)"""
+import os, subprocess, sys, threading
+# graphics workarounds: on some PCs WebKit otherwise shows a blank or failed page
+os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("WebKit2", "4.1")
+from gi.repository import Gtk, GLib, WebKit2
+from urllib.parse import urlparse
+
+ARCH = "http://ping.archlinux.org/nm-check.txt"      # answers "NetworkManager is online" when you really are
+START = sys.argv[1] if len(sys.argv) > 1 else None   # no URL: cycle through the test pages below
+# (page to try, text its real page has in the title). A different title, or a redirect to another
+# site, means something in the way (the sign-in page); a blank/failed page means try the next one.
+TRIES = [("http://neverssl.com", "NeverSSL"), ("http://example.com", "Example Domain"),
+         ("http://captive.apple.com", "Success"), ("https://www.google.com", "Google"),
+         ("http://connectivitycheck.gstatic.com/generate_204", None), ("GATEWAY", None)]
+PER_PAGE = 10    # seconds to wait on each page before moving on
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+
+def curl(*args):
+    r = subprocess.run(["curl", "-s", "-m", "8", *args], capture_output=True, text=True)
+    return r.stdout.strip()
+
+def probe():
+    """Several independent checks. You are online if any of them reaches the real internet."""
+    arch = curl(ARCH)
+    a = curl("-o", "/dev/null", "-w", "%{http_code}", "http://connectivitycheck.gstatic.com/generate_204") or "000"
+    page = curl("http://captive.apple.com")
+    c = curl("-o", "/dev/null", "-w", "%{http_code}", "https://connectivitycheck.gstatic.com/generate_204") or "000"
+    apple = "Success" if "Success" in page else ("a page" if page else "nothing")
+    arch_s = "online" if "NetworkManager is online" in arch else ("a page" if arch else "nothing")
+    ex = curl("http://example.com"); ns = curl("http://neverssl.com")
+    real = "Example Domain" in ex or "NeverSSL" in ns
+    ok = real or (arch_s == "online" and apple == "Success" and (a == "204" or c == "204"))
+    return ok, f"checks: arch {arch_s} · http {a} · apple {apple} · https {c} · real page {'yes' if real else 'no'}"
+
+class Portal(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Wi-Fi sign-in")
+        self.set_default_size(980, 700)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.connect("destroy", Gtk.main_quit)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.add(box)
+
+        bar = Gtk.Box(spacing=6); bar.set_border_width(6); box.pack_start(bar, False, False, 0)
+        self.back = Gtk.Button.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON)
+        self.reload = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        self.entry = Gtk.Entry(); self.entry.set_hexpand(True)
+        self.report = Gtk.Button.new_with_label("Network check")
+        self.report.set_tooltip_text("Saves what Nival sees on the network, for troubleshooting")
+        bar.pack_start(self.back, False, False, 0); bar.pack_start(self.reload, False, False, 0)
+        bar.pack_start(self.entry, True, True, 0); bar.pack_start(self.report, False, False, 0)
+
+        self.note = Gtk.InfoBar(); self.note.set_message_type(Gtk.MessageType.WARNING)
+        self.note_label = Gtk.Label(wrap=True, xalign=0, selectable=True); self.note.get_content_area().add(self.note_label)
+        self.note.set_no_show_all(True); box.pack_start(self.note, False, False, 0)
+
+        # nothing is kept after the window closes: this is a public network's page
+        self.ctx = WebKit2.WebContext.new_ephemeral()
+        self.ctx.get_cookie_manager().set_accept_policy(WebKit2.CookieAcceptPolicy.ALWAYS)
+        self.view = WebKit2.WebView.new_with_context(self.ctx)
+        s = self.view.get_settings()
+        s.set_enable_javascript(True); s.set_user_agent(UA)
+        s.set_javascript_can_open_windows_automatically(True); s.set_allow_modal_dialogs(True)
+        box.pack_start(self.view, True, True, 0)
+
+        self.status = Gtk.Label(xalign=0, selectable=True); self.status.set_margin_start(8); self.status.set_margin_end(8)
+        box.pack_start(self.status, False, False, 4)
+        self.status.set_text("Sign in on the page above, then wait a few seconds. This window closes when you're online.")
+
+        self.back.connect("clicked", lambda *_: self.view.go_back())
+        self.reload.connect("clicked", lambda *_: self.start_cycle() if not START else self.view.reload())
+        self.report.connect("clicked", lambda *_: subprocess.Popen(["/usr/lib/nival/bin/netcheck"]))
+        self.entry.connect("activate", self.go)
+        self.view.connect("notify::uri", lambda v, p: self.entry.set_text(v.get_uri() or ""))
+        self.view.connect("notify::title", lambda v, p: self.set_title("Wi-Fi sign-in: " + (v.get_title() or "")))
+        self.view.connect("load-failed-with-tls-errors", self.tls_problem)
+        self.view.connect("load-failed", self.load_failed)
+        self.view.connect("web-process-terminated", self.crashed)
+        self.view.connect("create", self.new_window)
+        self.view.connect("load-changed", self.loaded)
+        self.show_all()
+        self.busy = False
+        self.cycling = False; self.cur = None; self.works = None; self.timer = 0; self.queue = []
+        if START: self.view.load_uri(START)
+        else: self.start_cycle()
+        GLib.timeout_add_seconds(3, self.check)
+
+    def tell(self, text):
+        self.note_label.set_text(text); self.note.set_no_show_all(False); self.note.show_all()
+
+    # ---- automatic cycling: try test pages one after another and stay on the one that matters ----
+    def gateway(self):
+        r = subprocess.run(["ip", "route"], capture_output=True, text=True).stdout
+        for l in r.splitlines():
+            if l.startswith("default"): return "http://" + l.split()[2]
+        return None
+
+    def start_cycle(self):
+        self.cycling = True; self.works = None; self.total = len(TRIES)
+        self.queue = list(TRIES); self.step()
+
+    def stop_cycle(self):
+        self.cycling = False
+        if self.timer: GLib.source_remove(self.timer); self.timer = 0
+
+    def step(self):
+        if self.timer: GLib.source_remove(self.timer); self.timer = 0
+        while self.queue:
+            url, expect = self.queue.pop(0)
+            if url == "GATEWAY":
+                url = self.gateway()
+                if not url: continue
+            n = self.total - len(self.queue)
+            self.cur = (url, expect)
+            self.status.set_text(f"Trying page {n} of {self.total}: {url}")
+            self.view.load_uri(url)
+            self.timer = GLib.timeout_add_seconds(PER_PAGE, self.give_up)
+            return
+        # tried everything: land on one that loaded, if any
+        self.cycling = False; self.timer = 0
+        if self.works:
+            self.status.set_text(f"No sign-in page showed up. {self.works} loads fine, so you should be online.")
+            self.view.load_uri(self.works)
+        else:
+            self.tell("None of the test pages loaded. Type a school address in the bar, or press Network check and tell Claude.")
+            self.status.set_text("Nothing loaded. Press Network check to save a report.")
+
+    def give_up(self):
+        self.timer = 0
+        if self.cycling:
+            self.view.stop_loading(); self.step()
+        return False
+
+    def finished(self):
+        """A test page finished loading: is it the real page, or something in the way?"""
+        if not self.cycling or not self.cur: return
+        url, expect = self.cur
+        final = self.view.get_uri() or ""
+        title = self.view.get_title() or ""
+        tail = lambda u: ".".join((urlparse(u).hostname or "").split(".")[-2:])
+        moved = tail(final) != tail(url)
+        wrong = expect is not None and expect.lower() not in title.lower()
+        if final.startswith("about:") or not final: return
+        if moved or wrong:      # redirected, or a different page answered: this is the sign-in page
+            self.stop_cycle()
+            self.status.set_text(f"Sign-in page found (via {url}). Sign in on the page above; this window closes when you're online.")
+            return
+        if self.works is None: self.works = url
+        self.step()
+
+    def go(self, *_):
+        self.stop_cycle()
+        u = self.entry.get_text().strip()
+        if u and "://" not in u: u = "http://" + u
+        if u: self.view.load_uri(u)
+
+    def new_window(self, view, action):      # links that want a new window open here instead
+        self.view.load_uri(action.get_request().get_uri()); return None
+
+    def tls_problem(self, view, uri, cert, errors):
+        # sign-in pages often use certificates this PC can't check; allow it, but say so
+        self.ctx.allow_tls_certificate_for_host(cert, urlparse(uri).hostname or "")
+        self.tell("This sign-in page's security certificate can't be verified. That is common on public "
+                  "Wi-Fi, but only enter what you would give any public network (not banking passwords).")
+        view.load_uri(uri); return True
+
+    def load_failed(self, view, event, uri, error):
+        if self.cycling:
+            GLib.idle_add(self.step); return True
+        self.tell(f"Could not load {uri}\n{error.message}")
+        return False
+
+    def crashed(self, view, reason):
+        self.tell(f"The page stopped working ({reason.value_nick}). Reloading it…")
+        GLib.timeout_add_seconds(1, lambda: (view.reload(), False)[1])
+
+    def loaded(self, v, e):
+        if e == WebKit2.LoadEvent.FINISHED:
+            self.finished(); GLib.timeout_add_seconds(1, self.check_once)
+
+    def check_once(self):
+        self.check(); return False
+
+    def check(self):
+        # the checks can take a few seconds: do them in the background so the window never stalls
+        if self.busy: return True
+        self.busy = True
+        def work():
+            ok, text = probe()
+            GLib.idle_add(self.done, ok, text)
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def done(self, ok, text):
+        self.busy = False
+        self.status.set_text(("ONLINE · " if ok else "Not online yet · ") + text)
+        if ok:
+            subprocess.Popen(["notify-send", "-i", "network-wireless", "You're online", "Wi-Fi sign-in done."])
+            GLib.timeout_add_seconds(1, Gtk.main_quit)
+        return False
+
+Portal(); Gtk.main()

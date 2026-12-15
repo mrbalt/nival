@@ -1,0 +1,29 @@
+#!/bin/sh
+# Bring back a window whose title bar has gone above the top of its screen. usage: nival-rescue [window id]
+# With no id, every open window is checked.
+TITLE=40 SIDE=3
+fix() {
+    case $(xprop -id "$1" _NET_WM_STATE _NET_WM_WINDOW_TYPE 2>/dev/null) in *FULLSCREEN*|*DOCK*|*DESKTOP*) return ;; esac
+    # only windows that have a title bar
+    case $(xprop -id "$1" _NET_FRAME_EXTENTS 2>/dev/null) in *"= "*", $TITLE, "*) ;; *) return ;; esac
+    set -- "$1" $(xwininfo -id "$1" 2>/dev/null | awk '/Absolute upper-left X/{x=$NF} /Absolute upper-left Y/{y=$NF} /Width/{w=$NF} /Height/{h=$NF} END{print x, y, w, h}')
+    id=$1 X=$2 Y=$3 W=$4 H=$5
+    [ -n "$H" ] || return
+    # the screen holding the middle of the window: left, top, width, height
+    set -- $(xrandr --current | awk -v px=$((X + W / 2)) -v py=$((Y + H / 2)) '
+        / connected/ && match($0, /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/) {
+            split(substr($0, RSTART, RLENGTH), g, /[x+]/)
+            if (!f) { d = g[3] " " g[4] " " g[1] " " g[2]; f = 1 }
+            if (px >= g[3] && px < g[3] + g[1] && py >= g[4] && py < g[4] + g[2]) { d = g[3] " " g[4] " " g[1] " " g[2]; exit }
+        } END { print d }')
+    [ $((Y - TITLE)) -lt $2 ] || return
+    max=$(($4 - TITLE - SIDE))
+    [ $H -gt $max ] && H=$max
+    xdotool windowsize "$id" "$W" "$H" windowmove "$id" $((X - SIDE)) $2
+    # check where it landed and push it down the rest of the way if needed
+    y=$(xwininfo -id "$id" | awk '/Absolute upper-left Y/{print $NF}')
+    [ "$y" -ge $(($2 + TITLE)) ] || xdotool windowmove "$id" $((X - SIDE)) $(($2 + TITLE))
+}
+if [ -n "$1" ]; then fix "$1"; else
+    for w in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do fix "$w"; done
+fi

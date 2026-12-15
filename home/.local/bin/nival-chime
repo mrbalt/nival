@@ -1,0 +1,21 @@
+#!/bin/sh
+# Play a notification sound, turning other sound down while it plays so it can be heard. usage: nival-chime NAME
+f="$HOME/.local/share/nival-sounds/$1.wav"
+[ -f "$f" ] && [ ! -e "$HOME/.config/modern/no-sounds" ] || exit 0
+[ "$1" = tick ] && exec paplay "$f"
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/chime.lock"
+# only one at a time turns things down, or the lowered level would be taken for the normal one
+flock -n 9 || exec paplay "$f"
+# every app stream that is playing: "number volume" (the speaker and mic filters are left alone)
+playing=$(LC_ALL=C pactl list sink-inputs | awk '
+    function out() { if (id != "" && live && !filter) print id, vol; id = "" }
+    /^Sink Input #/ { out(); id = substr($3, 2); live = filter = 0 }
+    /Corked: no/ { live = 1 }
+    /^[ \t]*Volume:/ { vol = $3 }
+    /node.name = "(effect_|filter)/ || /application.name = "paplay"/ { filter = 1 }
+    END { out() }')
+restore() { echo "$playing" | while read -r id vol; do [ -n "$id" ] && pactl set-sink-input-volume "$id" "$vol" 2>/dev/null; done; }
+trap 'restore; exit' INT TERM HUP
+echo "$playing" | while read -r id vol; do [ -n "$id" ] && pactl set-sink-input-volume "$id" $((vol * 45 / 100)) 2>/dev/null; done
+paplay "$f" 9>&-
+restore

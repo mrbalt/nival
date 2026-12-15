@@ -1,0 +1,103 @@
+#!/bin/sh
+# App Store: Flathub (Steam, Sober, Discord...) plus Nival's own packages.
+FP="flatpak"
+note() { command -v notify-send >/dev/null 2>&1 && notify-send -i system-software-install "$1" "$2"; }
+term() { # title, command: runs in a terminal, then announces the result
+    rc=$(mktemp)
+    kitty --title "$1" sh -c "$2; echo \$? > $rc; echo; echo 'Press Enter to close'; read x"
+    if [ "$(cat "$rc")" = 0 ]; then note "$1 finished" "All done."; else note "$1 failed" "Open the App Store and try again."; fi
+    rm -f "$rc"
+}
+have_flatpak() { command -v flatpak >/dev/null 2>&1; }
+setup_flatpak() {
+    yad --center --title="Set up Flathub" --width=460 --text="Flathub is the big app catalog (Steam, Sober, Discord, Spotify...).\n\nIt needs a one-time setup that asks for your password in a terminal." --button=Cancel:1 --button=Set\ up:0 || return 1
+    term "Set up Flathub" "doas apk add flatpak && flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    have_flatpak
+}
+quiet() { grep -vE '^(lib|py3-|perl-|ruby-|php|font-|nodejs-|gst-|qt[0-9]-|kf[0-9]-|gtk|so:|cmd:)' ; }
+strip() { sed -E 's/^(.+)-[0-9][^ ]*-r[0-9]+ - (.*)$/\1\t\2/' | grep -vE '^[^	]*-(dev|doc|dbg|lang|openrc|bash-completion|zsh-completion|fish-completion|static|libs|common|data)	' | quiet | sort -u; }
+
+CAT="/usr/lib/nival/bin/appstore-catalog"
+say() { # show a small please-wait box while a command runs; usage: say "text" cmd...
+    t=$1; shift; yad --no-buttons --undecorated --center --skip-taskbar --text="  $t  " >/dev/null 2>&1 &
+    w=$!; "$@"; rc=$?; kill $w 2>/dev/null; return $rc
+}
+find_apps() { # query -> rows: icon, name, description, safety, source, id
+    "$CAT" search "$1" 2>/dev/null
+    { apk search -v "$1"; apk search -v -d "$1"; } 2>/dev/null | strip | awk -F'	' '{ print "application-x-executable	" $1 "	" $2 "	Nival official	Alpine	" $1 }'
+}
+choose() { # title, button; rows on stdin -> selected rows (tab separated)
+    awk -F'	' '{ for (i = 1; i <= 6; i++) print ($i == "" ? "-" : $i) }' | yad --title="$1" --center --width=1300 --height=640 --list --multiple \
+        --column=:IMG --column=App --column=What\ it\ does --column=Safety --column=From --column=id --hide-column=6 --search-column=2 \
+        --separator="$(printf '	')" --button=Back:1 --button="$2":0
+}
+do_install() { # stdin: selected rows, tab separated: name, description, source, id
+    fl=; ap=; nm=
+    while IFS="$(printf "\t")" read -r _ name _ _ src id _; do
+        id=${id%|}; [ -n "$id" ] || continue
+        case $src in Flathub) fl="$fl $id"; nm="${nm:+$nm, }$name" ;; *) ap="$ap $id" ;; esac
+    done
+    [ -n "$fl" ] && { have_flatpak || setup_flatpak; } && "/usr/lib/nival/bin/install-progress" "$nm" $fl
+    [ -n "$ap" ] && term "Install" "doas apk add$ap"
+}
+browse() { # title, rows file
+    sel=$(choose "$1" "Install selected" < "$2") || return
+    [ -n "$sel" ] && printf '%s\n' "$sel" | do_install "$2"
+}
+page() { # title, loading text, catalog args...
+    t=$1; l=$2; shift 2
+    say "$l" sh -c '"$0" "$@" > "$S_TMP/rows"' "$CAT" "$@"
+    [ -s "$S_TMP/rows" ] || { yad --center --title="$t" --text="Could not load the catalog. Check your internet connection." --button=OK:0; return; }
+    browse "$t" "$S_TMP/rows"
+}
+categories() {
+    c=$(yad --title="Categories" --center --width=420 --height=460 --list --no-headers --column=n --print-column=1 --separator= --button=Back:1 --button=Open:0 \
+        Game Games Network Internet Office Office Graphics "Graphics and photos" AudioVideo "Music and video" Development Programming Utility Utilities Education Education Science Science System "System tools") || return
+    [ -n "$c" ] && page "Category: $c" "Loading $c apps..." category "$c"
+}
+search() {
+    q=$(yad --title="Search apps" --center --width=420 --entry --text="What are you looking for?" --button=Cancel:1 --button=Search:0) || return
+    [ -n "$q" ] || return
+    find_apps "$q" > "$S_TMP/rows"
+    [ -s "$S_TMP/rows" ] || { yad --center --title="Search" --text="Nothing found for \"$q\"." --button=OK:0; return; }
+    browse "Results for $q" "$S_TMP/rows"
+}
+installed() {
+    { have_flatpak && flatpak list --user --app --columns=name,description,application 2>/dev/null | awk -F'\t' '{ print "application-x-executable\t" $1 "\t" $2 "\tFlathub\tFlathub\t" $3 }'
+      set -- $(grep -vE '^(alpine-base|alpine-baselayout|alpine-keys|apk-tools|busybox|openrc|musl|linux-lts|linux-firmware.*|syslinux|e2fsprogs|doas|nftables)$' /etc/apk/world)
+      apk info -d "$@" 2>/dev/null | awk '/description:$/ { name = $1; sub(/-[0-9][^ ]*-r[0-9]+$/, "", name); getline d; print "application-x-executable\t" name "\t" d "\tNival official\tNival\t" name }' | sort -u; } > "$S_TMP/rows"
+    sel=$(choose "Installed apps" "Remove selected" < "$S_TMP/rows") || return
+    [ -n "$sel" ] || return
+    yad --center --title="Remove" --text="Remove the selected apps?" --button=Cancel:1 --button=Remove:0 || return
+    fl=; ap=; nm=
+    while IFS="$(printf "\t")" read -r _ name _ _ src id _; do
+        id=${id%|}; [ -n "$id" ] || continue
+        case $src in Flathub) fl="$fl $id"; nm="${nm:+$nm, }$name" ;; *) ap="$ap $id" ;; esac
+    done <<EOT
+$sel
+EOT
+    [ -n "$fl" ] && term "Remove" "flatpak uninstall --user -y$fl"
+    [ -n "$ap" ] && term "Remove" "doas apk del$ap"
+}
+
+S_TMP=$(mktemp -d); export S_TMP; trap 'rm -rf "$S_TMP"' EXIT
+while :; do
+    c=$(yad --title="App Store" --window-icon=system-software-install --center --width=440 --height=400 --list --no-headers \
+        --column=I:IMG --column=Action --print-column=2 --separator= --button=Close:1 --button=Open:0 \
+        starred "Popular apps (Steam, Sober, Discord...)" \
+        view-grid "Browse by category" \
+        security-high "Verified publishers" \
+        system-search "Search everything" \
+        view-list-details "Installed apps (remove)" \
+        system-software-update "Update everything" \
+        edit-clear "Clean up space") || exit 0
+    case $c in
+        Popular*) page "Popular apps" "Loading popular apps..." popular ;;
+        Browse*) categories ;;
+        Verified*) page "Verified publishers" "Loading verified apps..." verified ;;
+        Search*) search ;;
+        Installed*) installed ;;
+        Update*) term "Update" "doas apk update && doas apk upgrade -i${FP:+; command -v flatpak >/dev/null && flatpak update --user -y}" ;;
+        Clean*) term "Clean up" "doas apk cache clean; command -v flatpak >/dev/null && flatpak uninstall --user --unused -y; df -h /" ;;
+    esac
+done

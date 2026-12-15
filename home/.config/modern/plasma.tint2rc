@@ -1,0 +1,77 @@
+# gradient 1: top sheen
+gradient = vertical
+start_color = #ffffff 30
+color_stop = 8 #ffffff 9
+color_stop = 40 #ffffff 1
+color_stop = 90 #ffffff 0
+end_color = #ffffff 18
+# id 1: dark glass dock
+rounded = 29
+border_width = 1
+background_color = #000000 62
+border_color = #ffffff 42
+gradient_id = 1
+# id 2: unused
+rounded = 24
+border_width = 0
+background_color = #000000 62
+border_color = #ffffff 34
+# id 3: active app droplet
+rounded = 22
+border_width = 1
+background_color = #ffffff 22
+border_color = #ffffff 80
+gradient_id = 1
+# id 4: open window bubble
+rounded = 22
+border_width = 1
+background_color = #ffffff 7
+border_color = #ffffff 26
+panel_items = LTSC
+panel_size = 680 58
+panel_margin = 0 10
+panel_position = bottom center horizontal
+panel_shrink = 0
+panel_background_id = 1
+panel_padding = 14 8 12
+panel_layer = top
+strut_policy = none
+wm_menu = 1
+launcher_item_app = /home/nival/.local/share/applications/apps.desktop
+launcher_item_app = /home/nival/.local/share/applications/obscurant.desktop
+launcher_item_app = /home/nival/.local/share/applications/pcmanfm.desktop
+launcher_item_app = /home/nival/.local/share/applications/Alacritty.desktop
+launcher_item_app = /home/nival/.local/share/applications/settings.desktop
+launcher_item_app = /home/nival/.local/share/applications/quick.desktop
+launcher_icon_theme = Papirus-Dark
+launcher_icon_theme_override = 1
+launcher_icon_size = 56
+launcher_padding = 0 0 12
+launcher_tooltip = 1
+taskbar_mode = single_desktop
+task_icon = 1
+task_text = 0
+task_maximum_size = 50 50
+task_padding = 6 6
+task_background_id = 4
+task_active_background_id = 3
+systray_padding = 8 2 10
+systray_icon_size = 32
+time1_format = %I:%M %p
+time2_format = %m/%d/%Y
+time1_font = Inter Semi-Bold 11
+time2_font = Inter 10
+clock_font_color = #ffffff 100
+clock_padding = 8 0
+mouse_left = none
+clock_lclick_command = yad --calendar --title=Calendar --center --width=360 --button=Close:0
+task_tooltip = 0
+task_thumbnail = 0
+task_thumbnail_size = 280
+tooltip_show_timeout = 0.2
+tooltip_hide_timeout = 0.1
+tooltip_padding = 10 8
+tooltip_background_id = 2
+tooltip_font = Inter 10
+tooltip_font_color = #ffffff 100
+mouse_right = none

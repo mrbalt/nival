@@ -1,0 +1,121 @@
+<?xml version="1.0"?>
+<JWM>
+  <Desktops width="4" height="1">
+  </Desktops>
+
+  <WindowStyle decorations="flat">
+    <Font>Inter:bold-11</Font>
+    <Width>3</Width><Height>40</Height><Corner>14</Corner>
+    <Opacity>1.0</Opacity>
+    <Foreground>#7f879c</Foreground><Background>#07080c</Background>
+    <Outline>#07080c</Outline>
+    <Active><Foreground>#ffffff</Foreground><Background>#111218</Background><Outline>#000000</Outline><Opacity>1.0</Opacity></Active>
+  </WindowStyle>
+  <TrayStyle decorations="flat">
+    <Font>Inter-11</Font>
+    <Background>#0a0b10</Background><Foreground>#e6e9ef</Foreground><Outline>#0a0b10</Outline>
+  </TrayStyle>
+  <TrayButtonStyle>
+    <Font>Inter-11</Font>
+    <Background>#0a0b10</Background><Foreground>#e6e9ef</Foreground>
+    <Active><Background>#000000</Background><Foreground>#ffffff</Foreground></Active>
+  </TrayButtonStyle>
+  <TaskListStyle list="all">
+    <Font>Inter-11</Font>
+    <Background>#0a0b10</Background><Foreground>#9aa3b8</Foreground>
+    <Active><Background>#000000</Background><Foreground>#ffffff</Foreground></Active>
+  </TaskListStyle>
+  <MenuStyle decorations="flat">
+    <Font>Inter-11</Font>
+    <Background>#07080c</Background><Foreground>#e6e9ef</Foreground><Outline>#2b2d36</Outline>
+    <Active><Background>#000000</Background><Foreground>#ffffff</Foreground></Active>
+  </MenuStyle>
+  <ClockStyle><Font>Inter-11</Font><Foreground>#e6e9ef</Foreground><Background>#0a0b10</Background></ClockStyle>
+  <PopupStyle><Font>Inter-11</Font><Background>#07080c</Background><Foreground>#e6e9ef</Foreground><Outline>#2b2d36</Outline></PopupStyle>
+
+  <RootMenu onroot="9" height="44">
+    <Program label="Settings">/home/nival/.local/bin/nival-settings</Program>
+    <Program label="Task Manager">mate-system-monitor</Program>
+    <Program label="Terminal">/home/nival/.local/bin/nival-term</Program>
+    <Program label="Files">/home/nival/.local/bin/nival-files</Program>
+    <Program label="Obscurant">obscurant</Program>
+    <Separator/>
+    <Restart label="Restart desktop"/>
+    <Exit label="Log out"/>
+  </RootMenu>
+  <Key mask="C" key="F#">desktop#</Key>
+  <Key keycode="123">exec:/home/nival/.local/bin/nival-mediakey up</Key>
+  <Key keycode="122">exec:/home/nival/.local/bin/nival-mediakey down</Key>
+  <Key keycode="121">exec:/usr/lib/nival/bin/mediakey mute</Key>
+  <Key keycode="233">exec:/home/nival/.local/bin/nival-mediakey bright</Key>
+  <Key keycode="232">exec:/home/nival/.local/bin/nival-mediakey dim</Key>
+  <Key keycode="198">exec:/usr/lib/nival/bin/mediakey micmute</Key>
+  <Key keycode="172">exec:/usr/lib/nival/bin/mediakey play</Key>
+  <Key keycode="209">exec:/usr/lib/nival/bin/mediakey play</Key>
+  <Key keycode="171">exec:/usr/lib/nival/bin/mediakey next</Key>
+  <Key keycode="173">exec:/usr/lib/nival/bin/mediakey prev</Key>
+  <Key keycode="174">exec:/usr/lib/nival/bin/mediakey stop</Key>
+  <Key keycode="238">exec:/home/nival/.local/bin/nival-mediakey kbdup</Key>
+  <Key keycode="237">exec:/home/nival/.local/bin/nival-mediakey kbddown</Key>
+  <Key keycode="236">exec:/usr/lib/nival/bin/mediakey kbdtoggle</Key>
+  <Key keycode="199">exec:/usr/lib/nival/bin/mediakey touchpad</Key>
+  <Key keycode="235">exec:/usr/lib/nival/bin/displays</Key>
+  <Key keycode="152">exec:/home/nival/.local/bin/nival-files</Key>
+  <Key keycode="179">exec:/home/nival/.local/bin/nival-settings</Key>
+  <Key keycode="180">exec:/usr/lib/nival/bin/obscurant</Key>
+  <Key keycode="163">exec:/usr/lib/nival/bin/obscurant</Key>
+  <Key keycode="225">exec:/home/nival/.local/bin/nival-apps</Key>
+  <Key keycode="160">exec:/home/nival/.local/bin/nival-lock</Key>
+  <Key keycode="148">exec:galculator</Key>
+  <Key mask="4" key="P">exec:/usr/lib/nival/bin/displays</Key>
+  <Key mask="4C" key="Right">rdesktop</Key>
+  <Key mask="4C" key="Left">ldesktop</Key>
+  <Key mask="4" key="Tab">nextstacked</Key>
+  <Key mask="4" key="L">exec:/home/nival/.local/bin/nival-lock</Key>
+  <Key mask="4" key="I">exec:/home/nival/.local/bin/nival-settings</Key>
+  <Key mask="C" key="Escape">exec:mate-system-monitor</Key>
+  <Key mask="CS" key="Escape">exec:mate-system-monitor</Key>
+  <Key mask="CA" key="Delete">exec:mate-system-monitor</Key>
+  <Key key="Print">exec:/usr/lib/nival/bin/shot</Key>
+  <Key mask="4S" key="R">exec:/usr/lib/nival/bin/record</Key>
+  <Key mask="CA" key="R">exec:/usr/lib/nival/bin/record sound</Key>
+  <Key mask="4S" key="S">exec:/usr/lib/nival/bin/shot area</Key>
+  <Key mask="A" key="space">exec:/home/nival/.local/bin/nival-apps</Key>
+  <Key mask="4" key="space">exec:/home/nival/.local/bin/nival-apps</Key>
+  <Key mask="CA" key="T">exec:/home/nival/.local/bin/nival-term</Key>
+  <Key mask="4" key="Return">exec:/home/nival/.local/bin/nival-term</Key>
+  <Key mask="4" key="M">root:9</Key>
+  <Key mask="4" key="period">exec:/usr/lib/nival/bin/emoji</Key>
+  <Key mask="4" key="semicolon">exec:/usr/lib/nival/bin/emoji</Key>
+  <Key mask="4" key="E">exec:/home/nival/.local/bin/nival-files</Key>
+  <Key mask="4" key="B">exec:obscurant</Key>
+  <Key mask="4" key="D">showdesktop</Key>
+  <Key mask="4" key="Prior">maximize</Key>
+  <Key mask="4" key="Next">minimize</Key>
+  <Key mask="4" key="Left">maxleft</Key>
+  <Key mask="4" key="Right">maxright</Key>
+  <Key mask="4" key="Up">maxtop</Key>
+  <Key mask="4" key="Down">maxbottom</Key>
+  <Key mask="4" key="F">fullscreen</Key>
+  <Key mask="A" key="F4">close</Key>
+  <Key mask="4" key="Q">close</Key>
+  <Key mask="A" key="Tab">exec:pkill -USR1 -f [n]ival-dock$</Key>
+  <Key mask="AS" key="Tab">exec:pkill -USR2 -f [n]ival-dock$</Key>
+  <Key mask="4S" key="E">exit</Key>
+
+
+
+  <StartupCommand>/home/nival/.local/bin/nival-panels</StartupCommand>
+  <RestartCommand>/home/nival/.local/bin/nival-panels</RestartCommand>
+  <Group><Class>dockpreview</Class><Option>nolist</Option><Option>noborder</Option><Option>notitle</Option><Option>layer:above</Option></Group>
+  <ButtonClose>/home/nival/.config/modern/buttons/close-off.png</ButtonClose>
+  <ButtonCloseFocus>/home/nival/.config/modern/buttons/close-on.png</ButtonCloseFocus>
+  <ButtonMax>/home/nival/.config/modern/buttons/max-off.png</ButtonMax>
+  <ButtonMaxFocus>/home/nival/.config/modern/buttons/max-on.png</ButtonMaxFocus>
+  <ButtonMaxActive>/home/nival/.config/modern/buttons/maxactive-off.png</ButtonMaxActive>
+  <ButtonMaxActiveFocus>/home/nival/.config/modern/buttons/maxactive-on.png</ButtonMaxActiveFocus>
+  <ButtonMin>/home/nival/.config/modern/buttons/min-off.png</ButtonMin>
+  <ButtonMinFocus>/home/nival/.config/modern/buttons/min-on.png</ButtonMinFocus>
+    <MoveMode coordinates="off">opaque</MoveMode>
+    <ResizeMode coordinates="off">opaque</ResizeMode>
+</JWM>

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Wi-Fi picker: lists networks, asks for a password when needed.
+command -v nmcli >/dev/null || exit 1
+nmcli radio wifi on >/dev/null 2>&1
+list=$(nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes 2>/dev/null |
+    awk -F: '$2 != "" && !seen[$2]++ { print ($1 == "*" ? "connected" : "-"); print $2; print $3 "%"; print ($4 == "" ? "open" : "locked") }')
+[ -n "$list" ] || { yad --title=Wi-Fi --center --width=380 --text="No Wi-Fi networks found." --button=Close; exit 0; }
+pick=$(printf '%s\n' "$list" | yad --title=Wi-Fi --window-icon=network-wireless --center --width=480 --height=420 --list \
+    --column=Status --column=Network --column=Signal --column=Security --print-column=2 --separator= \
+    --button="More settings:2" --button=Cancel:1 --button=Connect:0); rc=$?
+[ $rc = 2 ] && exec nm-connection-editor
+[ $rc = 0 ] && [ -n "$pick" ] || exit 0
+if nmcli -t -f NAME con show | grep -qxF "$pick"; then nmcli con up id "$pick" >/dev/null 2>&1 && ok=1
+elif printf '%s\n' "$list" | grep -A2 -xF "$pick" | grep -qx open; then nmcli dev wifi connect "$pick" >/dev/null 2>&1 && ok=1
+else
+    pw=$(yad --title="Wi-Fi password" --center --width=380 --entry --hide-text --text="Password for <b>$pick</b>:" --button=Cancel:1 --button=Connect:0) || exit 0
+    nmcli dev wifi connect "$pick" password "$pw" >/dev/null 2>&1 && ok=1
+fi
+[ -n "$ok" ] && notify-send -i network-wireless "Connected" "$pick" || notify-send -u critical -i network-wireless-offline "Could not connect" "$pick"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Paint the accent colour everywhere: apply-accent '#rrggbb'
+A=$1; case $A in \#??????) ;; *) echo "usage: apply-accent '#rrggbb'"; exit 1 ;; esac
+r=$((0x$(echo "$A" | cut -c2-3))); g=$((0x$(echo "$A" | cut -c4-5))); b=$((0x$(echo "$A" | cut -c6-7)))
+# window outline, menu highlight
+sed -i "/<Active>/{s|<Outline>#[0-9a-fA-F]\{6\}|<Outline>$A|g}" "$HOME/.jwmrc"
+sed -i "30s|<Active><Background>#[0-9a-fA-F]\{6\}|<Active><Background>$A|; 20s|<Active><Background>#[0-9a-fA-F]\{6\}|<Active><Background>$A|; 25s|<Active><Background>#[0-9a-fA-F]\{6\}|<Active><Background>$A|" "$HOME/.jwmrc"
+# app menu highlight
+sed -i "s/^element selected\.normal, element selected\.active { background-color: [^;]*;/element selected.normal, element selected.active { background-color: ${A}aa;/" "$HOME/.config/rofi/config.rasi"
+# dock: the active window's pill
+awk -v a="$A" 'NR >= 17 && NR <= 20 && /^background_color/ { $0 = "background_color = " a " 45" } NR >= 17 && NR <= 20 && /^border_color/ { $0 = "border_color = " a " 90" } { print }' "$HOME/.config/modern/plasma.tint2rc" > "$HOME/.config/modern/plasma.tint2rc.new" && cat "$HOME/.config/modern/plasma.tint2rc.new" > "$HOME/.config/modern/plasma.tint2rc" && rm "$HOME/.config/modern/plasma.tint2rc.new"
+# GTK windows (Settings, dialogs): selected rows and hover
+sed -i "s/rgba([0-9, .]*0\.45)/rgba($r, $g, $b, 0.55)/g" "$HOME/.config/gtk-3.0/gtk.css"
+# terminal cursor
+grep -q '^cursor ' "$HOME/.config/kitty/kitty.conf" && sed -i "s/^cursor .*/cursor $A/" "$HOME/.config/kitty/kitty.conf" || echo "cursor $A" >> "$HOME/.config/kitty/kitty.conf"

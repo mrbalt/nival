@@ -1,0 +1,7 @@
+#!/bin/sh
+# Volume and brightness keys: one step at a time. Repeats that arrive while a step is still running are
+# dropped, so nothing queues up and keeps changing after you let go.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/nival-mediakey-$1.lock"
+flock -n 9 || exit 0
+/usr/lib/nival/bin/mediakey "$1" 9>&-
+sleep 0.07

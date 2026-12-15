@@ -1,0 +1,22 @@
+#!/bin/sh
+# Opens the Wi-Fi sign-in window by itself when the network you joined wants you to sign in first
+# (hotels, cafes, schools). Checks every few seconds; asks once per network, not over and over.
+seen=
+while :; do
+    sleep 6
+    ip route 2>/dev/null | grep -q '^default' || { seen=; continue; }     # not connected
+    arch=$(curl -s -m 4 http://ping.archlinux.org/nm-check.txt)
+    case $arch in *"NetworkManager is online"*) seen=; continue ;; esac    # open internet (the check Arch uses)
+    a=$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://connectivitycheck.gstatic.com/generate_204)
+    [ "$a" = 204 ] && { seen=; continue; }                                # open internet: all good
+    page=$(curl -s -m 4 http://captive.apple.com)
+    case $page in *Success*) seen=; continue ;; esac                      # open internet (Apple's check)
+    c=$(curl -s -m 4 -o /dev/null -w '%{http_code}' https://connectivitycheck.gstatic.com/generate_204)
+    [ "$c" = 204 ] && { seen=; continue; }                                # secure sites reachable: online
+    # nothing reached the real internet. If something still answered, it is a sign-in page in the way
+    [ -n "$arch$page" ] || case $a in 200|301|302|303|307|308) ;; *) continue ;; esac
+    net=$(ip route | awk '/^default/ { print $3; exit }')                 # the network's router = which network
+    [ "$net" = "$seen" ] && continue
+    seen=$net
+    /usr/lib/nival/bin/portal          # waits here while the window is open
+done
