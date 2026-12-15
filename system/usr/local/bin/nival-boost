@@ -54,7 +54,19 @@ def set_saved(state, path, value):
     if old is None:
         return False
     state["saved"].setdefault(path, old)
+    state.setdefault("wrote", {})[path] = str(value)
     return write(path, value)
+
+
+def rebase(state):
+    """Plugging in or out makes the PC pick new normal limits: remember those, not the old ones."""
+    charger = on_charger()
+    if state.get("ac", charger) != charger:
+        for path in list(state["saved"]):
+            now = read(path)
+            if ("/powercap/" in path or "/cpufreq/" in path) and now not in (None, state.get("wrote", {}).get(path)):
+                state["saved"][path] = now
+    state["ac"] = charger
 
 
 def restore(state, match):
@@ -140,7 +152,7 @@ def knobs(state):
     lim = limits()
     if lim:
         long, short = (int(original(state, p) or 0) // 1_000_000 for p in lim)
-        if 0 < long < short:
+        if 0 < long <= short:          # on the charger many PCs set both the same
             knob("pl1", "cpu", "Sustained power", max(3, long // 2), short, long, "W", [(lim[0], 1_000_000)])
             knob("pl2", "cpu", "Burst power", long, short * 5 // 4, short, "W", [(lim[1], 1_000_000)])
     pref = [d + "/energy_performance_preference" for d in cpu_dirs() if read(d + "/energy_performance_preference")]
@@ -331,6 +343,7 @@ def is_boosting(state):
 
 def check(state):
     """One watchdog round. Returns False when there is nothing left to watch."""
+    rebase(state)
     why = danger() if is_boosting(state) else ""
     if why:
         drop_boosts(state, "Boost switched off: " + why)
@@ -426,6 +439,7 @@ def main(args):
     if args == ["status"]:
         print(json.dumps(report(state)))
         return 0
+    rebase(state)
     found = knobs(state)
     if args[:1] == ["preset"] and args[1:] and args[1] in ("quiet", "normal", "gaming", "max") and len(args) == 2:
         usb = {k: v for k, v in state["values"].items() if k in ("readahead", "writecache")}
