@@ -26,7 +26,7 @@ No frame-rate gain has been benchmarked against other systems.
 
 An optional app, off until you turn it on.
 
-- **Presets:** Quiet, Normal, Gaming, Max.
+- **Presets:** Quiet, Normal, Gaming, Max, and your own saved ones.
 - **Auto-tune:** tries several CPU power limits and keeps the lowest that is nearly as fast as the best.
 - **Undervolt:** graphics card only (AMD with overdrive). The CPU voltage is never changed.
 - **Sliders:** sustained and burst power, speed preference, top CPU speed, turbo, core clock (Intel), core and memory clock (AMD with overdrive),

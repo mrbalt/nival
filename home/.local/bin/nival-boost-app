@@ -167,6 +167,41 @@ class AutoTune:
             raise
 
 
+SAVED = HOME + "/.config/modern/boost-presets.json"
+
+
+def load_presets():
+    try:
+        with open(SAVED) as f:
+            data = json.load(f)
+        return {n: v for n, v in data.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def store_presets(presets):
+    os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+    with open(SAVED + ".new", "w") as f:
+        json.dump(presets, f, indent=1)
+    os.replace(SAVED + ".new", SAVED)
+
+
+def apply_preset(values, run=None):
+    """Start from normal, then set each slider. The helper still checks every value. Returns an error or ""."""
+    run = run or helper
+    code, _o, error = run("preset", "normal")
+    # highest graphics speed before lowest, so neither pushes the other away
+    for key in sorted(values, key=lambda k: (k == "gpumin", k)):
+        if code:
+            break
+        code, _o, error = run("set", key, str(values[key]))
+        if code == 64:                  # a slider this PC does not have (or a USB drive not plugged in)
+            code = 0
+    if code:
+        run("preset", "normal")
+    return (error or "the helper failed") if code else ""
+
+
 class Boost(Gtk.Window):
     def __init__(self):
         super().__init__(title="Nival Boost")
@@ -193,6 +228,18 @@ class Boost(Gtk.Window):
             b.connect("clicked", lambda _b, k=key: self.change("preset", k))
             row.pack_start(b, True, True, 0)
             self.presets[key] = b
+        self.saved_row = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4,
+                                     column_spacing=6, row_spacing=6)
+        outer.pack_start(self.saved_row, False, False, 0)
+        save = Gtk.Box(spacing=6)
+        self.name = Gtk.Entry(placeholder_text="Name your settings, then Save", max_length=24)
+        self.name.connect("activate", lambda _e: self.save_preset())
+        save.pack_start(self.name, True, True, 0)
+        button = Gtk.Button(label="Save preset")
+        button.connect("clicked", lambda _b: self.save_preset())
+        save.pack_start(button, False, False, 0)
+        outer.pack_start(save, False, False, 0)
+        self.draw_saved()
         note = self.label(outer, "More speed means more heat and battery drain. Resets on restart.")
         note.get_style_context().add_class("warn")
 
@@ -302,6 +349,58 @@ class Boost(Gtk.Window):
             self.status.set_text("Not changed: " + (error or "the helper failed"))
             self.hold = time.monotonic() + 6
         self.refresh()
+
+    # ------------------------------------------------ your own presets
+    def say(self, text):
+        self.status.set_text(text)
+        self.hold = time.monotonic() + 6
+
+    def draw_saved(self):
+        for child in self.saved_row.get_children():
+            child.destroy()
+        for name in load_presets():
+            pair = Gtk.Box()
+            b = Gtk.Button(label=name)
+            b.get_style_context().add_class("choice")
+            b.connect("clicked", lambda _b, n=name: self.use_preset(n))
+            pair.pack_start(b, True, True, 0)
+            x = Gtk.Button(label="✕")
+            x.set_tooltip_text("Delete " + name)
+            x.connect("clicked", lambda _b, n=name: self.delete_preset(n))
+            pair.pack_start(x, False, False, 0)
+            self.saved_row.add(pair)
+        self.saved_row.show_all()
+
+    def save_preset(self):
+        name = self.name.get_text().strip()
+        if not name:
+            self.say("Type a name first.")
+            return
+        if not self.data:
+            self.say("Boost is not set up yet, so there is nothing to save.")
+            return
+        presets = load_presets()
+        # only the sliders that differ from how the PC came
+        presets[name] = {k: v["value"] for k, v in self.data["knobs"].items() if v["value"] != v["stock"]}
+        store_presets(presets)
+        self.name.set_text("")
+        self.draw_saved()
+        self.say("Saved “%s” (%d settings)." % (name, len(presets[name])))
+
+    def use_preset(self, name):
+        values = load_presets().get(name)
+        if values is None or (values and not self.agree()):
+            return
+        error = apply_preset(values)
+        self.say("Not applied: " + error if error else "Using “%s”." % name)
+        self.refresh()
+
+    def delete_preset(self, name):
+        presets = load_presets()
+        presets.pop(name, None)
+        store_presets(presets)
+        self.draw_saved()
+        self.say("Deleted “%s”." % name)
 
     # ------------------------------------------------ sliders
     def text_for(self, k, value):
