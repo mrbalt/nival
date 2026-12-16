@@ -90,6 +90,15 @@ def ignore_wheel(widget, _event):
 BURN = HOME + "/.local/bin/nival-burn"
 
 
+def firmware_warning(limits):
+    if not limits:
+        return ""
+    text = "⚠ This PC's firmware lists at most %d W sustained" % limits[0]
+    text += " and %d W in short bursts." % limits[1] if limits[1] else "."
+    return text + (" A higher setting may be accepted and have no effect: check “CPU power now” on the Info tab "
+                   "while a game runs to see what is really used.")
+
+
 class TooHot(RuntimeError):
     pass
 
@@ -377,6 +386,7 @@ class Boost(Gtk.Window):
 
         self.info = Gtk.Grid(column_spacing=16, row_spacing=8)
         self.pages["info"].pack_start(self.info, False, False, 0)
+        self.cpunote = self.label(self.pages["cpu"], "")
         self.sliders = {}
         for group in ("cpu", "gpu", "usb"):
             self.sliders[group] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -616,6 +626,7 @@ class Boost(Gtk.Window):
         if i["battery"] is not None:
             rows.append(("Battery", "%d%%" % i["battery"]))
         self.grid_rows(self.info, rows)
+        self.cpunote.set_text(firmware_warning(i.get("firmware")))
         nvidia = any(g["vendor"] == "0x10de" for g in i["gpus"])
         self.gpunote.set_text(
             "NVIDIA card: it runs on the open driver (nouveau and NVK). Its clocks and power cannot be adjusted here."

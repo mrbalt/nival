@@ -402,6 +402,15 @@ def gpu_list():
     return cards
 
 
+def firmware_limits():
+    """[sustained, burst] watts the maker's firmware lists for this processor (Intel only), or None."""
+    found = []
+    for i in (0, 1):
+        v = next((read(p) for p in glob.glob(SYS + "/bus/pci/devices/*/power_limits/power_limit_%d_max_uw" % i)), None)
+        found.append(int(v) // 1000000 if v and v.isdigit() else None)
+    return found if found[0] else None
+
+
 def information():
     cpu = read("/proc/cpuinfo") or ""
     model = next((l.split(":", 1)[1].strip() for l in cpu.splitlines() if l.startswith("model name")), "Unknown")
@@ -426,7 +435,7 @@ def information():
     battery = next((read(p) for p in glob.glob(SYS + "/class/power_supply/BAT*/capacity")), None)
     return {"cpu": model, "threads": len(speeds), "mhz": max(speeds) // 1000 if speeds else None, "watts": watts,
             "ram": [gb("MemTotal"), gb("MemAvailable")], "ramspeed": ramspeed, "fans": fans,
-            "battery": int(battery) if battery else None, "gpus": gpu_list()}
+            "battery": int(battery) if battery else None, "gpus": gpu_list(), "firmware": firmware_limits()}
 
 
 def report(state):

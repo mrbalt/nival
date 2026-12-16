@@ -10,6 +10,20 @@ if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
     [ -n "$j" ] && eval "$(tr '\0' '\n' < /proc/$j/environ | grep -E '^(PATH|LANG|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|NIVAL_LD_PRELOAD)=' | sed "s/'/'\\\\''/g; s/=/='/; s/\$/'/; s/^/export /")"
 fi
 
+# a short diary saved on the drive, to find out what breaks after being away
+LOG="$HOME/.cache/nival-unlock.log"
+note() { echo "$(date '+%F %T') $*" >> "$LOG"; sync "$LOG" 2>/dev/null; }
+report() {
+    sleep 15
+    for n in jwm nival-dock picom xautolock; do
+        pgrep -f "$n" >/dev/null && s=running || s=MISSING
+        note "  $n $s"
+    done
+    note "  dock windows: $(xdotool search --onlyvisible --name '^Nival dock' 2>/dev/null | wc -l), system drive: $(awk '$2 == "/" { m = substr($4, 1, 2) } END { print m }' /proc/mounts)"
+}
+[ "$(cat "$LOG" 2>/dev/null | wc -l)" -gt 500 ] && { tail -n 200 "$LOG" > "$LOG.new" && mv "$LOG.new" "$LOG"; }
+note "locked (charger $(cat /sys/class/power_supply/A[CD]*/online 2>/dev/null | head -1), battery $(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -1)%)"
+
 # after unlocking, restart the window effects: they slowly pile up graphics memory
 refresh_effects() {
     p=$(pgrep -x picom | tail -n 1); [ -n "$p" ] || return 0     # effects are off: leave them off
@@ -21,6 +35,8 @@ refresh_effects() {
 
 # after unlocking: fresh effects, and a fresh dock so it matches the screens as they are now
 after_unlock() {
+    note "unlocked"
+    ( report ) >/dev/null 2>&1 &
     refresh_effects
     [ -e "$HOME/.config/modern/old-dock" ] && return
     pkill -f '[l]ocal/bin/nival-dock$'; sleep 0.3
@@ -34,7 +50,7 @@ save_power() {
     while sleep 10; do
         if xset q | grep -q 'Monitor is Off' && [ "$(cat /sys/class/power_supply/A[CD]*/online 2>/dev/null | head -1)" != 1 ] \
            && [ "$("$HOME/.local/bin/nival-awake" check)" = idle ]; then off=$((off+10)); else off=0; fi
-        [ $off -ge 300 ] && { off=0; doas -n /usr/sbin/zzz; }
+        [ $off -ge 300 ] && { off=0; note "going to sleep"; doas -n /usr/sbin/zzz; note "woke up"; }
     done
 }
 xset +dpms; xset dpms 30 30 30
