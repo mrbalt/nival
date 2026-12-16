@@ -458,8 +458,17 @@ static void strip_draw(GWin *w, cairo_t *cr) {
 	cairo_paint(cr);
 }
 
+/* a game or video filling the screen: the dock must stay completely out of its way */
+static bool fullscreen(void) {
+	unsigned long n;
+	long *a = prop32(G.root, "_NET_ACTIVE_WINDOW", &n);
+	bool yes = a && n && a[0] && window_has((Window)a[0], "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN");
+	if (a) XFree(a);
+	return yes;
+}
+
 static void strip_event(GWin *w, XEvent *e) {
-	if (e->type == EnterNotify) show((Mon *)w->data);
+	if (e->type == EnterNotify && !fullscreen()) show((Mon *)w->data);
 }
 
 static gboolean screens(gpointer u) {
@@ -618,7 +627,16 @@ static gboolean tick(gpointer u) {
 	}
 	snprintf(D.on_ac, sizeof D.on_ac, "%s", ac);
 	g_free(ac);
-	for (unsigned i = 0; i < D.strips->len; i++) gwin_raise(g_ptr_array_index(D.strips, i));   /* keep the edge free */
+	static bool covered = false;
+	bool full = D.autohide && fullscreen();
+	for (unsigned i = 0; i < D.strips->len; i++) {
+		GWin *s = g_ptr_array_index(D.strips, i);
+		if (full) { gwin_hide(s); continue; }                 /* nothing drawn over the game */
+		if (covered) { gwin_show(s); gwin_redraw(s); }
+		gwin_raise(s);                                        /* keep the edge free */
+	}
+	covered = full;
+	if (full && D.shown) hide();
 	time_t t = time(NULL);
 	struct tm lt;
 	localtime_r(&t, &lt);

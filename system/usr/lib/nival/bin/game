@@ -2,6 +2,15 @@
 # Run a game or any 3D app with an FPS counter on screen:  game <command> [args]
 # Uses MangoHud if installed, otherwise Mesa's built-in overlay.
 [ $# -gt 0 ] || { echo "usage: game <command> [args]"; exit 1; }
+# two graphics chips with a newer NVIDIA card (GTX 16 / RTX 20 or later): run the game on the NVIDIA one
+SYS=${NIVAL_GAME_SYS:-/sys}
+chips=0; fast=
+for d in "$SYS"/class/drm/card[0-9]*/device; do
+    [ -r "$d/vendor" ] || continue
+    chips=$((chips + 1))
+    [ "$(cat "$d/vendor")" = 0x10de ] && [ $(($(cat "$d/device"))) -ge $((0x1e00)) ] && fast=1
+done
+[ -n "$fast" ] && [ $chips -gt 1 ] && export DRI_PRIME="${DRI_PRIME:-1}"
 GM=; command -v gamemoderun >/dev/null 2>&1 && GM=gamemoderun   # CPU at full speed while the game runs
 if command -v mangohud >/dev/null 2>&1; then
     exec $GM mangohud "$@"
