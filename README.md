@@ -17,7 +17,10 @@ The ISO also starts a live session, so you can try it first.
 - GameMode puts the CPU at full speed while a game started with `game <command>` runs.
 - **Gaming scheduler:** the Nival kernel has BORE, and runs the LAVD sched-ext scheduler (`scx_lavd`) on top by default.
   It aims to keep games smooth while other things are busy, such as a download. Change it in Settings > Performance:
-  LAVD, bpfland (smooth desktop under load) or plain BORE. No FPS gain has been measured here.
+  LAVD, bpfland (smooth desktop under load) or plain BORE.
+  Measured on one Intel N200 laptop with a simulated 60 FPS game and 8 busy background tasks (two runs each):
+  late frames were 0-0.3% with LAVD, 34-41% with plain BORE and 40-52% with bpfland. With nothing else running,
+  none had late frames. Real games will differ.
 - MangoHud shows FPS and frame times (also via `game <command>`).
 - A light desktop leaves more memory and CPU for the game.
 - Compressed swap in RAM (zram) and earlyoom help avoid freezes when memory runs out.
