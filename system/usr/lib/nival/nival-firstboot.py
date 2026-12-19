@@ -2,7 +2,7 @@
 """Nival first-boot setup: keyboard, Wi-Fi, time zone, account, look, apps.
 Runs fullscreen as root before the login screen on the first boot after installing.
   nival-firstboot --test    windowed, changes nothing (prints what it would do)"""
-import os, re, subprocess, sys, threading, urllib.request
+import json, os, re, subprocess, sys, threading, urllib.request
 import gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
@@ -11,6 +11,9 @@ TEST = "--test" in sys.argv
 SHARE = "/usr/share/nival"
 BG = "/usr/share/backgrounds/nival-login.png"
 DONE_FLAG = "/etc/nival/firstboot"
+def preset():
+    try: return json.load(open("/etc/nival/preset.json"))
+    except (OSError, ValueError): return {}
 ACCENTS = [("Mono", "#000000"), ("Glacier", "#5b6cc9"), ("Ice", "#3a9bd9"), ("Pine", "#2f9e6e"),
            ("Aurora", "#8e5bd9"), ("Ember", "#d9653a"), ("Rose", "#d94f7c"), ("Gold", "#c9a23a")]
 APPS = [("Steam", "com.valvesoftware.Steam", "Games"), ("Discord", "com.discordapp.Discord", "Chat"),
@@ -48,6 +51,31 @@ row { padding: 8px 6px; border-radius: 10px; }
 row:selected { background-color: rgba(255,255,255,0.12); }
 checkbutton label { font-size: 15px; }
 .tip { font-family: monospace; color: #e6e9f2; font-size: 14px; }
+
+/* liquid glass, matching Nival Settings */
+.card { background-color: rgba(0,0,0,0.66); border-radius: 38px; border: 1.5px solid rgba(255,255,255,0.22);
+        background-image: radial-gradient(circle at 0% 0%, rgba(255,255,255,0.10), transparent 55%),
+                          radial-gradient(circle at 85% 0%, rgba(255,255,255,0.07), transparent 35%);
+        box-shadow: inset 2px 2px 1px rgba(255,255,255,0.35), inset -2px -2px 1px rgba(255,255,255,0.22),
+                    0 24px 70px rgba(0,0,0,0.6); }
+.title { font-weight: 800; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+entry, combobox button, spinbutton { border-radius: 999px; background-image: none; color: #ffffff;
+        background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.18);
+        box-shadow: inset 1px 1px 0 rgba(255,255,255,0.22); }
+button.primary, button.flat-btn { border-radius: 999px; }
+button.flat-btn { background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
+        box-shadow: inset 1px 1px 0 rgba(255,255,255,0.28); }
+button.flat-btn:hover { background-color: rgba(255,255,255,0.15); }
+button.flat-btn label { color: #ffffff; }
+row { border-radius: 18px; }
+scrolledwindow, viewport, stack { background-color: transparent; }
+button.primary, button.primary:hover, button.primary:backdrop { background-image: none; background-color: #e9ecf5;
+        box-shadow: none; text-shadow: none; }
+button.primary label, button.primary:backdrop label { color: #0b0d16; text-shadow: none; }
+button.primary:hover { background-color: #ffffff; }
+menu, combobox window menu { background-color: #14161f; border: 1px solid rgba(255,255,255,0.18); }
+menuitem, menuitem label, cellview { color: #ffffff; }
+menuitem:hover { background-color: rgba(255,255,255,0.16); }
 """
 
 def run(cmd, **kw):
@@ -64,7 +92,7 @@ class Setup(Gtk.Window):
     def __init__(self):
         super().__init__(title="Welcome to Nival")
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         self.data = {"accent": "#000000", "apps": set(), "autologin": False}
         if TEST: self.set_default_size(1280, 760)
         else: s = Gdk.Screen.get_default(); self.set_size_request(s.get_width(), s.get_height()); self.move(0, 0); self.fullscreen()  # no window manager here
@@ -91,6 +119,11 @@ class Setup(Gtk.Window):
         for a in sys.argv:   # --page=N (testing: open a given page)
             if a.startswith("--page="): self.i = int(a[7:])
         self.wifi_skip = False
+        p = preset()
+        if p.get("layout") in self.layouts: self.kb.set_active(self.layouts.index(p["layout"]))
+        if p.get("zone") in self.zones: self.zentry.set_text(p["zone"])
+        if p.get("accent"): self.pick_accent(None, p["accent"])
+        for cb, app in self.app_boxes: cb.set_active(app in p.get("apps", []))
         if self.pages[self.i][0] == "wifi": self.scan_wifi()
         self.show_page()
 
@@ -281,7 +314,7 @@ class Setup(Gtk.Window):
         for name, hexv in ACCENTS:
             b = Gtk.Button(); b.set_tooltip_text(name); b.get_style_context().add_class("swatch")
             prov = Gtk.CssProvider(); prov.load_from_data(f"button {{ background-image:none; background-color: {hexv if hexv != '#000000' else '#1b1e2b'}; }}".encode())
-            b.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            b.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 2)
             b.set_size_request(44, 44); b.set_valign(Gtk.Align.CENTER)
             b.connect("clicked", self.pick_accent, hexv); grid.pack_start(b, False, False, 0); self.swatches.append((b, hexv))
         box.pack_start(grid, False, False, 0)
@@ -297,10 +330,11 @@ class Setup(Gtk.Window):
     def page_apps(self):
         box = self.frame("Step 5", "Add some apps", "They install in the background after you log in. You can always get more from the App Store.")
         grid = Gtk.Grid(column_spacing=24, row_spacing=10)
+        self.app_boxes = []
         for n, (name, app, what) in enumerate(APPS):
             cb = Gtk.CheckButton(label=f"{name}  ·  {what}")
             cb.connect("toggled", lambda c, a=app: self.data["apps"].add(a) if c.get_active() else self.data["apps"].discard(a))
-            grid.attach(cb, n % 2, n // 2, 1, 1)
+            grid.attach(cb, n % 2, n // 2, 1, 1); self.app_boxes.append((cb, app))
         box.pack_start(grid, False, False, 0)
         return ("apps", box, None)
 
@@ -334,6 +368,13 @@ class Setup(Gtk.Window):
         # look, chosen apps (installed at first login), auto-login
         home = f"/home/{u}"
         run(["su", u, "-s", "/bin/sh", "-c", f"HOME={home} /usr/lib/nival/bin/apply-accent '{self.data['accent']}' >/dev/null 2>&1"])
+        # the desktop files were made for the live user; point them at this one, then apply the chosen style
+        run(f"grep -rIl /home/nival {home}/.jwmrc {home}/.config {home}/.local 2>/dev/null | xargs -r sed -i 's#/home/nival#{home}#g'")
+        run(f"sed -i 's#/home/nival#{home}#g' /etc/init.d/nival-powerd")
+        style = preset().get("style", {})
+        envf = f"{home}/.config/modern/settings.env"
+        for key, val in style.items():
+            run(["sed", "-i", f"/^{key}=/d", envf]); run(f"echo '{key}={val}' >> {envf}")
         if self.data["apps"]:
             if TEST: print("WOULD QUEUE APPS:", self.data["apps"])
             else:

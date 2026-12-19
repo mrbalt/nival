@@ -1,6 +1,8 @@
 #!/bin/sh
 # Nival wobbly effects (jelly windows, genie minimize, crumble on close).
 # Falls back to the system picom if ours crashes. To go back for good: delete this file.
+# virtual machines and software rendering: redrawing only changed areas leaves windows invisible there
+grep -qsE '^DRIVER=(i915|xe|amdgpu|radeon|nouveau)$' /sys/class/drm/card*/device/uevent || set -- --no-use-damage "$@"
 B="$HOME/.local/lib/nival-wobbly/picom"
 [ -x "$B" ] || exec /usr/bin/picom "$@"
 "$B" "$@"
