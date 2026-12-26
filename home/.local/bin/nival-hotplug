@@ -15,7 +15,9 @@ steam() { has=; for f in "$HOME/.local/share/flatpak" /var/lib/flatpak; do [ -e 
 steam; had=$has
 state; old=$now
 while :; do
-    read -t 3 _ <> "$F"
+    # without a real FIFO, read returns at once and this loop spins
+    [ -p "$F" ] || { rm -f "$F"; mkfifo "$F"; }
+    if [ -p "$F" ]; then read -t 3 _ <> "$F"; else sleep 3; fi
     steam; [ "$has" = "$had" ] || { had=$has; ( sleep 5; exec "$HOME/.local/bin/nival-steam" --setup ) >/dev/null 2>&1 & }
     state; new=$now; [ "$new" = "$old" ] && continue
     old=$new

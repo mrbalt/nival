@@ -219,6 +219,45 @@ def built_in(card):
     return any(read(v) == "0x1022" for v in glob.glob(dev.rsplit(".", 1)[0] + ".*/vendor"))
 
 
+def cpu_watts():
+    """What the processor package draws right now, or None."""
+    meter = SYS + "/class/powercap/intel-rapl:0/energy_uj"
+    first, started = read(meter), time.monotonic()
+    if not first:
+        return None
+    time.sleep(0.5)
+    second = read(meter)
+    if not second or int(second) < int(first):          # the counter wrapped round
+        return None
+    return (int(second) - int(first)) / 1e6 / (time.monotonic() - started)
+
+
+def speed_steps():
+    """The speeds the processor really has, in MHz, or [] if it does not list them."""
+    dirs = cpu_dirs()
+    listed = read(dirs[0] + "/scaling_available_frequencies") if dirs else None
+    return sorted(int(v) // 1000 for v in (listed or "").split())
+
+
+def throttle(state, found, watts):
+    """Power limit for PCs without one in firmware: go one speed step down when over it, up when there is room."""
+    if "wattcap" not in state["values"] or "wattcap" not in found:
+        state.pop("throttle", None)
+        return
+    limit = state["values"]["wattcap"]
+    if watts is None:
+        return
+    ceiling = state["values"].get("cpumax", found["cpumax"]["max"])
+    steps = [v for v in speed_steps() if v <= ceiling] or [ceiling]
+    now = min(state.get("throttle", steps[-1]), steps[-1])
+    lower, higher = [v for v in steps if v < now], [v for v in steps if v > now]
+    if watts > limit and lower:
+        now = lower[-1]
+    elif higher and watts * (higher[0] / now) ** 2 < limit:     # would still fit one step up
+        now = higher[0]
+    state["throttle"] = now
+
+
 def gpu_cards():
     """Graphics cards tuned through files: Intel and AMD. Separate cards first."""
     cards = [c for c in sorted(glob.glob(SYS + "/class/drm/card[0-9]")) if clock_files(c) or read(c + "/device/power_dpm_force_performance_level")]
@@ -433,6 +472,8 @@ def knobs(state):
             least, most = (max(number(os.path.dirname(t) + n) or 0 for t in tops) // 1000 for n in ("/cpuinfo_min_freq", "/cpuinfo_max_freq"))
             now = max(int(original(state, t) or 0) for t in tops) // 1000
             knob("cpumax", "cpu", "Highest CPU speed", max(least, most // 4), most, min(now, most), "MHz", [(t, 1000) for t in tops], raises=False)
+        if not lim and not ryzen and "cpumax" in found and speed_steps() and read(SYS + "/class/powercap/intel-rapl:0/energy_uj"):
+            knob("wattcap", "cpu", "Power limit (70 W = off)", 20, 70, 70, "W", [], raises=False)
     off = original(state, pstate + "/no_turbo")
     boost = SYS + "/devices/system/cpu/cpufreq/boost"
     if off is not None:
@@ -670,6 +711,10 @@ def apply(state):
             continue
         for path, how in found[key]["files"]:
             desired[path] = how[value] if isinstance(how, list) else 1 - value if how == "invert" else value * how
+    if "wattcap" in state["values"] and "cpumax" in found and "throttle" in state:
+        speed = min(state["throttle"], state["values"].get("cpumax", found["cpumax"]["max"]))
+        for path, _ in found["cpumax"]["files"]:
+            desired[path] = speed * 1000
     apply_od(state)
     apply_nvidia(state)
     restore(state, lambda p: p not in desired)
@@ -705,9 +750,10 @@ def is_boosting(state):
     return any(k in found and boosting(found[k], v) for k, v in state["values"].items())
 
 
-def check(state):
+def check(state, watts=None):
     """One watchdog round. Returns False when there is nothing left to watch."""
     rebase(state)
+    throttle(state, knobs(state), watts)
     why = (danger() or gpu_danger(state)) if is_boosting(state) else ""
     if why:
         drop_boosts(state, "Boost switched off: " + why)
@@ -738,9 +784,11 @@ def watchdog():
     signal.signal(signal.SIGTERM, leave)
     while True:
         time.sleep(3)
+        # reading the power takes a moment: do it before taking the lock
+        watts = cpu_watts() if "wattcap" in load()["values"] else None
         with lock():
             state = load()
-            busy = check(state)
+            busy = check(state, watts)
             save(state)
         if not busy:
             os._exit(0)

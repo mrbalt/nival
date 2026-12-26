@@ -14,6 +14,7 @@ import re
 import runpy
 import signal
 import subprocess
+import traceback
 import sys
 import time
 
@@ -484,8 +485,9 @@ class Dock:
             if not key.startswith("win:"):
                 continue
             w = int(key[4:])
-            foreign = GdkX11.X11Window.foreign_new_for_display(display, w)
-            if not foreign:
+            try:
+                foreign = GdkX11.X11Window.foreign_new_for_display(display, w)
+            except TypeError:       # the window closed just now
                 continue
             _, wx, wy = foreign.get_origin()
             g = display.get_monitor_at_point(wx + foreign.get_width() // 2, wy + foreign.get_height() // 2).get_geometry()
@@ -498,9 +500,16 @@ class Dock:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def event(self, fd, _condition):
-        data = os.read(fd, 4096)
-        if not data:
+        if not os.read(fd, 4096):
             return False
+        try:
+            self.on_window_event()
+        except Exception:       # an error that escapes here would end window events for good
+            with open(RUN + "/nival-dock.log", "a") as log:
+                traceback.print_exc(file=log)
+        return True
+
+    def on_window_event(self):
         try:
             if os.stat(CONF).st_mtime_ns != self.conf_time:
                 self.load_conf()
@@ -530,7 +539,6 @@ class Dock:
                 strip.get_window().raise_()
         if self.shown:
             self.window.queue_draw()
-        return True
 
     def item_at(self, x):
         for k, left in self.positions(self.items)[0].items():

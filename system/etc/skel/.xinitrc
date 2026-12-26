@@ -1,3 +1,5 @@
+# start the whole session with a D-Bus session bus (notifications, portals, Flatpak and keyring need it)
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then exec dbus-run-session -- sh "$0" "$@"; fi
 export ENV="$HOME/.shrc"
 export BROWSER="/usr/lib/nival/bin/obscurant"
 export XDG_CURRENT_DESKTOP=JWM
