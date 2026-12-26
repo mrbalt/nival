@@ -1,0 +1,14 @@
+#!/bin/sh
+# Nival's own faster Python: used only where it runs (processors from about 2013 on) and fits Alpine's version. Called at every start.
+#   nival-python        pick the right one       nival-python off    always Alpine's       nival-python on
+L=/usr/bin/python3; A=$(ls /usr/bin/python3.[0-9]* 2>/dev/null | grep -E 'python3\.[0-9]+$' | head -n 1); N=/usr/lib/nival/${A##*/}; F=/etc/nival-python.off
+[ -n "$A" ] || exit 0
+case "$1" in off) : > $F ;; on) rm -f $F ;; esac
+pick=$A
+if [ ! -e $F ] && [ -x "$N" ]; then
+    ok=1; f=" $(grep -m 1 '^flags' /proc/cpuinfo) "
+    for x in avx avx2 bmi1 bmi2 f16c fma abm movbe; do case "$f" in *" $x "*) ;; *) ok= ;; esac; done
+    # same version, and it really starts
+    [ -n "$ok" ] && [ "$("$N" -c 'import json, ctypes, sys; print(sys.version_info[:3])' 2>/dev/null)" = "$("$A" -c 'import sys; print(sys.version_info[:3])' 2>/dev/null)" ] && pick=$N
+fi
+[ "$(readlink $L)" = "$pick" ] || { ln -s "$pick" $L.nival && mv -f $L.nival $L; }

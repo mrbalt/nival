@@ -1,0 +1,1 @@
+gzip 1.15 from ftp.gnu.org:  ./configure CC=clang-22 CFLAGS=-O3 && make

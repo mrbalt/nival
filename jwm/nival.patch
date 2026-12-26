@@ -1,0 +1,115 @@
+--- orig/src/client.c	2026-12-25 11:56:45.531824366 -0700
++++ jwm-2.4.6/src/client.c	2026-12-25 13:03:51.327159742 -0700
+@@ -819,9 +819,38 @@
+ 
+ }
+ 
++/** Determine if the keyboard focus is already in a window or inside of it.
++ * Programs such as Steam keep it in an inner window. Taking it away on
++ * each click makes them close their menus before the click arrives. */
++static char HasFocusInside(Window w)
++{
++   Window focus, root, parent, *children;
++   unsigned int count;
++   int revert, depth;
++   XGetInputFocus(display, &focus, &revert);
++   for(depth = 0; depth < 16; depth++) {
++      if(focus == w) {
++         return 1;
++      }
++      if(focus == None || focus == PointerRoot || focus == rootWindow) {
++         return 0;
++      }
++      children = NULL;
++      if(!XQueryTree(display, focus, &root, &parent, &children, &count)) {
++         return 0;
++      }
++      if(children) {
++         XFree(children);
++      }
++      focus = parent;
++   }
++   return 0;
++}
++
+ /** Set the active client. */
+ void FocusClient(ClientNode *np)
+ {
++   char wasActive;
+    if(np->state.status & STAT_HIDDEN) {
+       return;
+    }
+@@ -829,7 +858,8 @@
+       return;
+    }
+ 
+-   if(activeClient != np || !(np->state.status & STAT_ACTIVE)) {
++   wasActive = activeClient == np && (np->state.status & STAT_ACTIVE);
++   if(!wasActive) {
+       if(activeClient) {
+          activeClient->state.status &= ~STAT_ACTIVE;
+          if(!(activeClient->state.status & STAT_OPACITY)) {
+@@ -850,6 +880,9 @@
+    }
+ 
+    if(np->state.status & STAT_MAPPED) {
++      if(wasActive && HasFocusInside(np->window)) {
++         return;
++      }
+       UpdateClientColormap(np);
+       SetWindowAtom(rootWindow, ATOM_NET_ACTIVE_WINDOW, np->window);
+       WriteNetState(np);
+--- orig/src/command.c	2026-12-25 11:56:45.531824366 -0700
++++ jwm-2.4.6/src/command.c	2026-12-25 13:03:51.325159705 -0700
+@@ -11,6 +11,7 @@
+ #include "command.h"
+ #include "misc.h"
+ #include "main.h"
++#include <sys/prctl.h>
+ #include "error.h"
+ #include "timing.h"
+ 
+@@ -138,6 +139,7 @@
+          putenv(str);
+       }
+       setsid();
++      prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);   /* only JWM itself goes without */
+       execl(SHELL_NAME, SHELL_NAME, "-c", command, NULL);
+       Warning(_("exec failed: (%s) %s"), SHELL_NAME, command);
+       exit(EXIT_SUCCESS);
+@@ -172,6 +174,7 @@
+       close(fds[0]);
+       close(fds[1]);
+       setsid();
++      prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);   /* only JWM itself goes without */
+       execl(SHELL_NAME, SHELL_NAME, "-c", command, NULL);
+       Warning(_("exec failed: (%s) %s"), SHELL_NAME, command);
+       exit(EXIT_SUCCESS);
+--- orig/src/main.c	2026-12-25 11:56:45.531824366 -0700
++++ jwm-2.4.6/src/main.c	2026-12-25 13:03:51.326159723 -0700
+@@ -9,6 +9,7 @@
+ 
+ #include "jwm.h"
+ #include "main.h"
++#include <sys/prctl.h>
+ #include "parse.h"
+ #include "help.h"
+ #include "error.h"
+@@ -114,6 +115,9 @@
+       COMMAND_PARSE
+    } action;
+ 
++   /* Huge pages would only waste memory in a program this small. */
++   prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
++
+    StartDebug();
+ 
+    /* Parse command line options. */
+@@ -205,6 +209,7 @@
+ 
+    /* If we have a command to execute on shutdown, run it now. */
+    if(exitCommand) {
++      prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);
+       execl(SHELL_NAME, SHELL_NAME, "-c", exitCommand, NULL);
+       Warning(_("exec failed: (%s) %s"), SHELL_NAME, exitCommand);
+       DoExit(1);
