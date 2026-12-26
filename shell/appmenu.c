@@ -329,7 +329,7 @@ static void draw(GWin *w, cairo_t *cr) {
 /* ------------------------------------------------------------ smooth scrolling */
 static gboolean scroll_step(gpointer u) {
 	(void)u;
-	M.scroll += (M.scroll_goal - M.scroll) * 0.3;
+	M.scroll += (M.scroll_goal - M.scroll) * (1 - pow(1 - 0.3, frame_ms() / 16.0));
 	if (fabs(M.scroll_goal - M.scroll) < 0.5) {
 		M.scroll = M.scroll_goal;
 		M.anim = 0;
@@ -343,7 +343,7 @@ static gboolean scroll_step(gpointer u) {
 static void scroll_to(double goal) {
 	double most = fmax(0, content_h() - grid_h());
 	M.scroll_goal = fmax(0, fmin(most, goal));
-	if (!M.anim) M.anim = g_timeout_add(16, scroll_step, NULL);
+	if (!M.anim) M.anim = g_timeout_add(frame_ms(), scroll_step, NULL);
 }
 
 static void keep_in_view(int i) {

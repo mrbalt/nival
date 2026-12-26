@@ -446,6 +446,7 @@ static void warp_draw(UI *u, Rect r) {
 static void draw(GWin *w, cairo_t *cr) {
 	UI *u = &ui;
 	ui_begin(u, cr);
+	glass_clear(cr);                    /* or the last frame shines through */
 	glass_panel(cr, w->w, w->h, false);
 	ui_text(u, TITLE[mode], "Inter Ultra-Bold 18", 24, 22, 1, 0, true);
 	if (ui_button(u, "close", (Rect){w->w - 60, 22, 36, 36}, "✕", UI_ROUND) || u->key == XK_Escape) quit();
@@ -489,7 +490,8 @@ int main(int argc, char **argv) {
 	int width = sizes[mode][0], height = sizes[mode][1];
 	const char *title = TITLE[mode];
 	Mon m = monitor_of_mouse();
-	win = gwin_new(title, "Nival-dialog", "Nival-dialog", "NORMAL", false,
+	char *id = g_strdup_printf("nival-%s", MODE[mode]);          /* its own name, so the dock gives each tool its own icon */
+	win = gwin_new(title, id, "Nival-dialog", "NORMAL", false,
 	               KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask | StructureNotifyMask);
 	win->draw = draw, win->event = event;
 	struct { unsigned long flags, functions, decorations; long input_mode; unsigned long status; } hints = {2, 0, 0, 0, 0};

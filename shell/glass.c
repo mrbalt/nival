@@ -63,6 +63,7 @@ static void dispatch(void) {
 	while (XPending(G.d)) {
 		XEvent e;
 		XNextEvent(G.d, &e);
+		if (e.type == MappingNotify) XRefreshKeyboardMapping(&e.xmapping);       /* the layout changed */
 		if (e.type == Expose) {
 			if (e.xexpose.count == 0) {
 				GWin *w = find(e.xexpose.window);
@@ -299,6 +300,7 @@ static bool find_icon(const char *name, char *out, size_t n) {
 	return false;
 }
 
+bool icon_waiting;                      /* set when icon_load says NULL only because the picture is still being made */
 static GHashTable *making;              /* cache file -> TRUE while queued or being made */
 static GQueue jobs = G_QUEUE_INIT;      /* argv arrays still to run */
 static int running;
@@ -354,6 +356,7 @@ static cairo_surface_t *from_svg(const char *path, int size) {
 		cairo_surface_destroy(s);
 	}
 	if (!making) making = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	icon_waiting = true;
 	if (g_hash_table_contains(making, cache)) return NULL;
 	char geom[32], tmp[720];
 	snprintf(geom, sizeof geom, "%dx%d", size, size);
@@ -522,6 +525,32 @@ Mon monitor_of_mouse(void) {
 }
 
 /* ------------------------------------------------------------ misc */
+/* laptops name it BAT0, BAT1, BATT, CMB0; mice and controllers have a "scope" of Device and are not it */
+const char *battery_file(const char *what) {
+	static char path[2][300];
+	static int turn;
+	const char *root = "/sys/class/power_supply";
+	char *found = NULL;
+	GDir *dir = g_dir_open(root, 0, NULL);
+	for (const char *n; dir && (n = g_dir_read_name(dir));) {
+		char p[300];
+		snprintf(p, sizeof p, "%s/%s/type", root, n);
+		char *type = slurp(p);
+		snprintf(p, sizeof p, "%s/%s/scope", root, n);
+		char *scope = slurp(p);
+		if (g_str_has_prefix(type, "Battery") && !g_str_has_prefix(scope, "Device") && (!found || strcmp(n, found) < 0)) {
+			g_free(found);
+			found = g_strdup(n);
+		}
+		g_free(type), g_free(scope);
+	}
+	if (dir) g_dir_close(dir);
+	char *out = path[turn ^= 1];
+	snprintf(out, sizeof path[0], "%s/%s/%s", root, found ? found : "BAT0", what);
+	g_free(found);
+	return out;
+}
+
 char *slurp(const char *path) {
 	char *s = NULL;
 	if (!g_file_get_contents(path, &s, NULL, NULL)) return g_strdup("");
@@ -642,4 +671,26 @@ void gwin_opacity(GWin *w, double a) {
 	unsigned long v = (unsigned long)(fmax(0, fmin(1, a)) * 0xffffffffUL);
 	if (a >= 1) XDeleteProperty(G.d, w->id, A("_NET_WM_WINDOW_OPACITY"));
 	else XChangeProperty(G.d, w->id, A("_NET_WM_WINDOW_OPACITY"), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&v, 1);
+}
+
+int frame_ms(void) {
+	static double asked = -10;
+	static int ms = 16;
+	if (now() - asked < 2) return ms;
+	asked = now();
+	double best = 0;
+	XRRScreenResources *r = XRRGetScreenResourcesCurrent(G.d, G.root);
+	for (int i = 0; r && i < r->ncrtc; i++) {
+		XRRCrtcInfo *c = XRRGetCrtcInfo(G.d, r, r->crtcs[i]);
+		for (int k = 0; c && c->mode && k < r->nmode; k++) {
+			XRRModeInfo *m = &r->modes[k];
+			if (m->id == c->mode && m->hTotal && m->vTotal) best = fmax(best, (double)m->dotClock / m->hTotal / m->vTotal);
+		}
+		if (c) XRRFreeCrtcInfo(c);
+	}
+	if (r) XRRFreeScreenResources(r);
+	/* above 240 Hz the eye gains nothing from a dock, and drawing more would only cost power */
+	ms = best < 50 ? 16 : (int)fmax(4, round(1000 / best));
+	if (best > 50 && best < 66) ms = 16;
+	return ms;
 }

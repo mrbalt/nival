@@ -21,6 +21,7 @@
 #include <X11/Xlib-xcb.h>
 
 #define GAP 15          /* room for the line between pinned and open */
+#define POP 0.24
 #define BIG 1.3         /* icons are loaded this much larger, for the zoom */
 static int HEIGHT = 84, LIFT = 32, PAD = 14;
 
@@ -30,6 +31,9 @@ typedef struct {
 	bool tried;          /* icon looked for already (NULL then means none, or still being made) */
 	double at, prev;
 	bool placed;
+	bool stand_in;       /* showing a general icon while its own is being made */
+	int tries;
+	double born;         /* when it appeared: a new icon pops in */
 } Entry;
 
 typedef struct { double start; int before; } Bounce;
@@ -40,6 +44,7 @@ static struct {
 	GPtrArray *items;                   /* keys as shown, left to right */
 	GPtrArray *order;                   /* keys as saved */
 	GHashTable *entries;                /* key -> Entry */
+	GHashTable *groups;                 /* key -> GArray of its windows */
 	GHashTable *bounce;                 /* key -> Bounce */
 	GHashTable *aimed;                  /* window -> last dock spot told */
 	int conf_size, size;
@@ -95,6 +100,7 @@ static Entry *entry(const char *key) {
 	if (!e) {
 		e = calloc(1, sizeof *e);
 		e->key = g_strdup(key);
+		if (D.items->len) e->born = now();
 		g_hash_table_insert(D.entries, e->key, e);
 	}
 	return e;
@@ -249,6 +255,87 @@ static double position_of(const char *key) {
 	return -1;
 }
 
+/* ------------------------------------------------------------ one icon per app
+ * Keys: "app:<path>" a pinned app (with its open windows, if any), "win:<name>" an app that is only open. */
+static GArray *group(const char *key) { return key ? g_hash_table_lookup(D.groups, key) : NULL; }
+static int open_count(const char *key) { GArray *g = group(key); return g ? (int)g->len : 0; }
+
+static bool holds(const char *key, Window w) {
+	GArray *g = group(key);
+	for (unsigned i = 0; g && i < g->len; i++)
+		if ((Window)g_array_index(g, long, i) == w) return true;
+	return false;
+}
+
+/* the window of this app that was used last; 0: none open */
+static Window front_window(const char *key) {
+	GArray *g = group(key);
+	if (!g || !g->len) return 0;
+	for (int i = 0; i < D.nrecent; i++)
+		if (holds(key, (Window)D.recent[i])) return (Window)D.recent[i];
+	return (Window)g_array_index(g, long, g->len - 1);
+}
+
+typedef struct { char *id, *wm, *exec; } Names;       /* what the windows of a pinned app may call themselves */
+static void free_names(gpointer p) { Names *n = p; g_free(n->id), g_free(n->wm), g_free(n->exec); free(n); }
+
+static Names *names_of(const char *path) {
+	static GHashTable *known;
+	if (!known) known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_names);
+	Names *n = g_hash_table_lookup(known, path);
+	if (n) return n;
+	n = calloc(1, sizeof *n);
+	char *base = g_path_get_basename(path), *dot = g_strrstr(base, ".desktop");
+	if (dot) *dot = 0;
+	n->id = g_ascii_strdown(base, -1);
+	g_free(base);
+	char *wm = desktop_get(path, "StartupWMClass"), *exec = desktop_get(path, "Exec");
+	n->wm = g_ascii_strdown(wm ? wm : "", -1);
+	char **argv = NULL;
+	if (exec && g_shell_parse_argv(exec, NULL, &argv, NULL) && argv[0]) {
+		char *prog = g_path_get_basename(argv[0]);
+		/* helpers that start all sorts of programs say nothing about the window */
+		static const char *any[] = {"sh", "bash", "env", "flatpak", "python3", "doas", "nival-term", "nival-apps", "nival-quick", NULL};
+		if (!g_strv_contains(any, prog)) n->exec = g_ascii_strdown(prog, -1);
+		if (!strcmp(prog, "nival-term") && !argv[1]) n->exec = g_strdup("alacritty");
+		g_free(prog);
+	}
+	if (!n->exec) n->exec = g_strdup("");
+	g_strfreev(argv);
+	g_free(wm), g_free(exec);
+	g_hash_table_insert(known, g_strdup(path), n);
+	return n;
+}
+
+static bool same_app(const Names *n, const char *name) {
+	if (!*name) return false;
+	const char *last = strrchr(n->id, '.');            /* com.valvesoftware.steam -> steam */
+	return !strcmp(name, n->wm) || !strcmp(name, n->id) || !strcmp(name, n->exec) || (last && !strcmp(name, last + 1));
+}
+
+static char *key_for(Window w) {
+	XClassHint ch = {0};
+	char *cls = NULL, *res = NULL;
+	if (XGetClassHint(G.d, w, &ch)) {
+		cls = g_ascii_strdown(ch.res_class ? ch.res_class : "", -1);
+		res = g_ascii_strdown(ch.res_name ? ch.res_name : "", -1);
+		if (ch.res_name) XFree(ch.res_name);
+		if (ch.res_class) XFree(ch.res_class);
+		if (!strcmp(cls, "nival-dialog") && *res) { g_free(cls); cls = g_strdup(res); }     /* Calculator, Calendar...: one icon each */
+	}
+	char *key = NULL;
+	for (int round = 0; cls && round < 2 && !key; round++)       /* the class first: it is the more reliable name */
+		for (unsigned i = 0; i < D.apps->len && !key; i++) {
+			const char *a = g_ptr_array_index(D.apps, i);
+			if (access(a, F_OK) == 0 && same_app(names_of(a), round ? res : cls)) key = g_strdup_printf("app:%s", a);
+		}
+	if (!key) key = cls && *cls ? g_strdup_printf("win:%s", cls) : g_strdup_printf("win:#%lu", w);
+	g_free(cls), g_free(res);
+	return key;
+}
+
+static void free_group(gpointer p) { g_array_free(p, TRUE); }
+
 static cairo_surface_t *app_icon(const char *path) {
 	char *name = desktop_get(path, "Icon");
 	if (!name) name = g_strdup("application-x-executable");
@@ -260,6 +347,26 @@ static cairo_surface_t *app_icon(const char *path) {
 	return s;
 }
 
+/* the icon of the app's own menu entry, for windows that have no pinned icon */
+static cairo_surface_t *entry_icon(const char *name, int size) {
+	if (!*name || strchr(name, '/')) return NULL;
+	static const char *own[][2] = {{"nival-monitors", "video-display"}, {"nival-sound", "audio-card"}, {"nival-battery", "battery"},
+	                               {"nival-settings", "preferences-system"}, {"nival-calendar", "office-calendar"}, {"nival-timer", "alarm-clock"}};
+	for (unsigned i = 0; i < G_N_ELEMENTS(own); i++)
+		if (!strcmp(name, own[i][0])) return icon_load(own[i][1], size);
+	const char *dirs[] = {G.home, "/var/lib/flatpak/exports", "/usr"};
+	for (int i = 0; i < 3; i++) {
+		char path[700];
+		snprintf(path, sizeof path, "%s/%sshare/applications/%.200s.desktop", dirs[i], i ? "" : ".local/", name);
+		if (access(path, F_OK)) continue;
+		char *icon = desktop_get(path, "Icon");
+		cairo_surface_t *s = icon ? icon_load(icon, size) : NULL;
+		g_free(icon);
+		if (s) return s;
+	}
+	return NULL;
+}
+
 static cairo_surface_t *window_icon(Window w, int size) {
 	char *cls = window_class(w);
 	cairo_surface_t *s = NULL;
@@ -267,6 +374,15 @@ static cairo_surface_t *window_icon(Window w, int size) {
 	snprintf(globe, sizeof globe, "%s/dock-icons/globe.png", D.modern);
 	char *lower = g_ascii_strdown(cls, -1);
 	if (strstr(lower, "obscurant")) s = icon_load(globe, size);
+	XClassHint ch = {0};
+	if (!s && XGetClassHint(G.d, w, &ch)) {
+		char *res = g_ascii_strdown(ch.res_name ? ch.res_name : "", -1);
+		s = entry_icon(res, size);
+		g_free(res);
+		if (ch.res_name) XFree(ch.res_name);
+		if (ch.res_class) XFree(ch.res_class);
+	}
+	if (!s) s = entry_icon(lower, size);
 	if (!s && *cls) s = icon_load(cls, size);
 	if (!s && *lower) s = icon_load(lower, size);
 	g_free(lower);
@@ -303,7 +419,16 @@ static void refresh(void) {
 		const char *a = g_ptr_array_index(D.apps, i);
 		if (access(a, F_OK) == 0) g_ptr_array_add(keys, g_strdup_printf("app:%s", a));
 	}
-	for (unsigned i = 0; i < wins->len; i++) g_ptr_array_add(keys, g_strdup_printf("win:%ld", g_array_index(wins, long, i)));
+	g_hash_table_remove_all(D.groups);
+	for (unsigned i = 0; i < wins->len; i++) {
+		long w = g_array_index(wins, long, i);
+		char *k = key_for((Window)w);
+		GArray *g = group(k);
+		if (!g) g_hash_table_insert(D.groups, g_strdup(k), g = g_array_new(FALSE, FALSE, sizeof(long)));
+		g_array_append_val(g, w);
+		if (!contains(keys, k)) g_ptr_array_add(keys, k);
+		else g_free(k);
+	}
 	g_ptr_array_add(keys, g_strdup("clock"));
 
 	GPtrArray *order = g_ptr_array_new_with_free_func(g_free);
@@ -328,7 +453,9 @@ static void refresh(void) {
 		Entry *e = entry(k);
 		if (!e->tried) {
 			e->tried = true;
-			e->icon = key_is(k, "app:") ? app_icon(k + 4) : window_icon((Window)atol(k + 4), (int)lround((D.size - 6) * BIG));
+			icon_waiting = false;
+			e->icon = key_is(k, "app:") ? app_icon(k + 4) : window_icon(front_window(k), (int)lround((D.size - 6) * BIG));
+			e->stand_in = icon_waiting && ++e->tries < 4;
 		}
 	}
 	GHashTableIter it;
@@ -410,7 +537,7 @@ static void show(const Mon *m) {
 	if (!D.items->len) refresh();
 	if (!D.shown && D.autohide && !slide_from) {
 		slide_from = now();
-		g_timeout_add(12, slide_step, NULL);
+		g_timeout_add(frame_ms(), slide_step, NULL);
 	}
 	place();
 	gwin_show(D.win);
@@ -448,7 +575,7 @@ static void sink(void) {
 	D.shown = false;
 	slide_from = 0;
 	sink_from = now();
-	if (!sinking) sinking = g_timeout_add(12, sink_step, NULL);
+	if (!sinking) sinking = g_timeout_add(frame_ms(), sink_step, NULL);
 }
 
 static void strip_draw(GWin *w, cairo_t *cr) {
@@ -512,18 +639,15 @@ static bool menu_open(void) {
 	char p[700];
 	snprintf(p, sizeof p, "%s/nival-apps.open", G.run);
 	if (exists_file(p)) return true;
-	GDir *dir = g_dir_open("/proc", 0, NULL);
-	bool found = false;
-	const char *name;
-	while (dir && !found && (name = g_dir_read_name(dir))) {
-		if (name[0] < '0' || name[0] > '9') continue;
-		snprintf(p, sizeof p, "/proc/%s/comm", name);
-		char *c = slurp(p);
-		found = !strcmp(g_strstrip(c), "rofi");
-		g_free(c);
+	snprintf(p, sizeof p, "%s/nival-quick.open", G.run);
+	if (exists_file(p)) {                   /* holds its process number, in case it died */
+		char *pid = slurp(p);
+		int n = atoi(pid);
+		g_free(pid);
+		if (n > 1 && kill(n, 0) == 0) return true;
+		unlink(p);
 	}
-	if (dir) g_dir_close(dir);
-	return found;
+	return false;
 }
 
 /* runs only while the dock is up: hide it once the mouse has been away for a moment */
@@ -554,8 +678,9 @@ static void aim(void) {
 	positions(D.items, xs);
 	for (unsigned i = 0; i < D.items->len && i < 256; i++) {
 		const char *k = g_ptr_array_index(D.items, i);
-		if (!key_is(k, "win:")) continue;
-		Window w = (Window)atol(k + 4);
+		GArray *wins = group(k);
+		for (unsigned j = 0; wins && j < wins->len; j++) {
+		Window w = (Window)g_array_index(wins, long, j);
 		XWindowAttributes a;
 		Window child;
 		int wx, wy;
@@ -568,6 +693,7 @@ static void aim(void) {
 		long *keep = g_memdup2(spot, sizeof spot);
 		g_hash_table_insert(D.aimed, GINT_TO_POINTER(w), keep);
 		XChangeProperty(G.d, w, A("_NET_WM_ICON_GEOMETRY"), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)spot, 4);
+		}
 	}
 }
 
@@ -610,12 +736,30 @@ static void on_change(void) {
 	if (D.shown) gwin_redraw(D.win);
 }
 
+/* the charger is called ADP1, AC, ACAD... depending on the laptop */
+static const char *charger(void) {
+	static char path[300];
+	if (*path) return path;
+	GDir *dir = g_dir_open("/sys/class/power_supply", 0, NULL);
+	const char *name;
+	while (dir && !*path && (name = g_dir_read_name(dir))) {
+		char t[300];
+		snprintf(t, sizeof t, "/sys/class/power_supply/%.200s/type", name);
+		char *type = slurp(t);
+		if (g_str_has_prefix(type, "Mains")) snprintf(path, sizeof path, "/sys/class/power_supply/%.200s/online", name);
+		g_free(type);
+	}
+	if (dir) g_dir_close(dir);
+	if (!*path) snprintf(path, sizeof path, "/nowhere");
+	return path;
+}
+
 static gboolean tick(gpointer u) {
 	(void)u;
 	follow_time_zone();
 	struct stat st;
 	if (stat(D.conf, &st) == 0 && st.st_mtime != D.conf_time) on_change();
-	char *ac = slurp("/sys/class/power_supply/ADP1/online");
+	char *ac = slurp(charger());
 	g_strstrip(ac);
 	char quiet[700];
 	snprintf(quiet, sizeof quiet, "%s/no-sounds", D.modern);
@@ -660,28 +804,36 @@ static const char *item_at(double x) {
 
 static void activate(Window w) { client_message(w, "_NET_ACTIVE_WINDOW", 2, CurrentTime, 0, 0, 0); }
 
-static void clicked(const char *key) {
-	if (key_is(key, "win:")) {
-		Window w = (Window)atol(key + 4);
-		unsigned long n;
-		long *a = prop32(G.root, "_NET_ACTIVE_WINDOW", &n);
-		bool front = a && n && (Window)a[0] == w;
-		if (a) XFree(a);
-		bool hidden = window_has(w, "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN");
-		if (!hidden && front) XIconifyWindow(G.d, w, G.screen);
-		else activate(w);
-		XFlush(G.d);
-	} else if (key_is(key, "app:")) {
-		if (!g_str_has_suffix(key, "quick.desktop") && !g_str_has_suffix(key, "apps.desktop")) {
-			GArray *wins = windows();
-			Bounce *b = malloc(sizeof *b);
-			b->start = now(), b->before = (int)wins->len;
-			g_array_free(wins, TRUE);
-			g_hash_table_insert(D.bounce, g_strdup(key), b);
-			animate();
-		}
-		launch_desktop(key + 4);
+static void launch(const char *key) {
+	if (!g_str_has_suffix(key, "quick.desktop") && !g_str_has_suffix(key, "apps.desktop")) {
+		GArray *wins = windows();
+		Bounce *b = malloc(sizeof *b);
+		b->start = now(), b->before = (int)wins->len;
+		g_array_free(wins, TRUE);
+		g_hash_table_insert(D.bounce, g_strdup(key), b);
+		animate();
 	}
+	launch_desktop(key + 4);
+}
+
+static void choose_window(const char *key);
+
+/* nothing open: start it. Open: bring it to the front. In front already: one window goes away, several give a list */
+static void clicked(const char *key) {
+	Window w = front_window(key);
+	if (!w) {
+		if (key_is(key, "app:")) launch(key);
+		return;
+	}
+	unsigned long n;
+	long *a = prop32(G.root, "_NET_ACTIVE_WINDOW", &n);
+	bool front = a && n && holds(key, (Window)a[0]);
+	if (a) XFree(a);
+	bool hidden = window_has(w, "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN");
+	if (hidden || !front) activate(w);
+	else if (open_count(key) > 1) choose_window(key);
+	else XIconifyWindow(G.d, w, G.screen);
+	XFlush(G.d);
 }
 
 static void close_window(Window w) { client_message(w, "_NET_CLOSE_WINDOW", CurrentTime, 2, 0, 0, 0); }
@@ -814,16 +966,51 @@ static GPtrArray *unpinned_apps(void) {
 	return out;
 }
 
+static void act_front(void *w) { activate((Window)(long)w); XFlush(G.d); }
+static void act_new(void *key) { launch(key); }
+static void act_close_all(void *key) {
+	GArray *g = group(key);
+	for (unsigned i = 0; g && i < g->len; i++) close_window((Window)g_array_index(g, long, i));
+	XFlush(G.d);
+}
+
+/* the open windows of an app, by title */
+static void list_windows(GlassMenu *m, const char *key) {
+	GArray *g = group(key);
+	for (unsigned i = 0; g && i < g->len && i < 20; i++) {
+		long w = g_array_index(g, long, i);
+		char *t = window_title((Window)w), *cut = g_utf8_strlen(t, -1) > 46 ? g_utf8_substring(t, 0, 45) : NULL;
+		char *label = cut ? g_strdup_printf("%s…", cut) : g_strdup(*t ? t : "Window");
+		gmenu_add(m, label, act_front, (void *)w, NULL);
+		g_free(label), g_free(cut), g_free(t);
+	}
+}
+
+static void choose_window(const char *key) {
+	GlassMenu *m = gmenu_new();
+	list_windows(m, key);
+	D.menu = true;
+	Mon *g = &D.monitor;
+	gmenu_popup(m, g->x + (g->w - D.width) / 2 + (int)position_of(key), g->y + g->h - HEIGHT - 12, menu_closed, NULL);
+}
+
 static void open_menu(const char *key, int x, int y) {
 	GlassMenu *m = gmenu_new();
-	if (key && key_is(key, "win:")) {
-		long w = atol(key + 4);
-		bool big = window_has((Window)w, "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT");
-		gmenu_add(m, "Minimize", act_min, (void *)w, NULL);
-		gmenu_add(m, big ? "Restore size" : "Maximize", big ? act_unmax : act_max, (void *)w, NULL);
-		gmenu_add(m, "Close window", act_close, (void *)w, NULL);
-		gmenu_add(m, "Force quit (kill)", act_kill, (void *)w, NULL);
+	int n = open_count(key);
+	if (n > 1) {
+		list_windows(m, key);
 		gmenu_separator(m);
+	}
+	if (n && key_is(key, "app:")) gmenu_add(m, "New window", act_new, g_strdup(key), g_free);
+	if (n > 1) gmenu_add(m, "Close all windows", act_close_all, g_strdup(key), g_free);
+	if (n) {
+		long w = (long)front_window(key);
+		bool big = window_has((Window)w, "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT");
+		if (n == 1) gmenu_add(m, "Minimize", act_min, (void *)w, NULL);
+		if (n == 1) gmenu_add(m, big ? "Restore size" : "Maximize", big ? act_unmax : act_max, (void *)w, NULL);
+		if (n == 1) gmenu_add(m, "Close window", act_close, (void *)w, NULL);
+		gmenu_add(m, "Force quit (kill)", act_kill, (void *)w, NULL);
+		if (key_is(key, "win:")) gmenu_separator(m);
 	}
 	if (key && key_is(key, "app:")) gmenu_add(m, "Remove from dock", act_unpin, g_strdup(key + 4), g_free);
 	GlassMenu *more = gmenu_submenu(m, "Add an app");
@@ -866,7 +1053,7 @@ static gboolean step(gpointer u);
 static void animate(void) {
 	if (!D.anim) {
 		D.last = now();
-		D.anim = g_timeout_add(16, step, NULL);
+		D.anim = g_timeout_add(frame_ms(), step, NULL);
 	}
 }
 
@@ -884,6 +1071,7 @@ static gboolean step(gpointer u) {
 		Entry *e = entry(k);
 		if (!e->placed) e->at = xs[i], e->placed = true;
 		e->prev = e->at;
+		if (e->born && t - e->born < POP) busy = true;
 		if (D.dragging && !strcmp(k, D.drag_key)) {
 			double goal = fmax(2, fmin(D.width - item_width(k) - 2, D.drag_x - D.drag_offset));
 			e->at += (goal - e->at) * fmin(1, ease * 2.2);
@@ -961,6 +1149,12 @@ static void draw_text_centered(cairo_t *cr, const char *font, const char *s, dou
 	g_object_unref(l);
 }
 
+/* 0.4 to 1 with a small overshoot, in POP seconds */
+static double pop_in(double t) {
+	double p = fmin(t / POP, 1) - 1;
+	return 0.4 + 0.6 * (1 + 2.2 * p * p * p + 1.2 * p * p);
+}
+
 static void draw_item(cairo_t *cr, const char *key, double x, double top, double lift, Window active, bool record) {
 	int width = item_width(key);
 	double cx = x + width / 2.0, cy = top + HEIGHT / 2.0 - 14 * lift;
@@ -977,6 +1171,8 @@ static void draw_item(cairo_t *cr, const char *key, double x, double top, double
 		cy -= 9 * near;
 	}
 	double grow = 1 + 0.22 * lift + 0.30 * near;
+	Entry *self = g_hash_table_lookup(D.entries, key);
+	if (self && self->born) grow *= pop_in(now() - self->born);
 	cairo_save(cr);
 	cairo_translate(cr, cx, cy);
 	cairo_scale(cr, grow, grow);
@@ -999,6 +1195,7 @@ static void draw_item(cairo_t *cr, const char *key, double x, double top, double
 		struct tm lt;
 		localtime_r(&t, &lt);
 		strftime(a, sizeof a, D.time_format, &lt);
+		if (a[0] == '0' && g_str_has_prefix(D.time_format, "%I")) memmove(a, a + 1, strlen(a));       /* 2:15, not 02:15 */
 		strftime(d, sizeof d, "%m/%d/%Y", &lt);
 		snprintf(f, sizeof f, "Inter Bold %.1f", 14.5 * D.scale);
 		draw_text_centered(cr, f, a, 1.0, -12 * D.scale);
@@ -1006,9 +1203,10 @@ static void draw_item(cairo_t *cr, const char *key, double x, double top, double
 		draw_text_centered(cr, f, d, 0.78, 12 * D.scale);
 	} else {
 		bool window = key_is(key, "win:");
+		int count = open_count(key);
 		Entry *e = g_hash_table_lookup(D.entries, key);
 		double radius = D.size / 2.0 + 4;
-		bool on = window && (Window)atol(key + 4) == active;
+		bool on = count && active && holds(key, active);
 		if (window) {
 			cairo_arc(cr, 0, 0, radius, 0, 2 * M_PI);
 			cairo_set_source_rgba(cr, 1, 1, 1, on ? 0.20 : 0.06);
@@ -1024,8 +1222,14 @@ static void draw_item(cairo_t *cr, const char *key, double x, double top, double
 			cairo_paint(cr);
 			cairo_restore(cr);
 		}
-		if (window) {       /* a dot marks what is open */
-			rounded(cr, -(on ? 7 : 2), radius + 1.5, on ? 14 : 4, 3.5, 2);
+		int dots = MIN(count, 4);       /* a dot for every open window, the first one long while the app is in front */
+		double wide = dots * 4 + (dots - 1) * 4 + (on ? 8 : 0), at = -wide / 2;
+		for (int i = 0; i < dots; i++) {
+			double len = on && !i ? 12 : 4;
+			rounded(cr, at, radius + 1.5, len, 3.5, 1.75);
+			at += len + 4;
+		}
+		if (dots) {
 			cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
 			cairo_fill(cr);
 		}
@@ -1097,7 +1301,13 @@ static void name_of(const char *key, char *out, size_t n) {
 		localtime_r(&t, &lt);
 		strftime(out, n, "%A, %B %-d", &lt);
 	} else if (key_is(key, "win:")) {
-		char *t = window_title((Window)atol(key + 4));
+		char *t = window_title(front_window(key));
+		if (open_count(key) > 1) {
+			char *c = window_class(front_window(key));
+			g_free(t);
+			t = g_strdup_printf("%s  ·  %d windows", c, open_count(key));
+			g_free(c);
+		}
 		if (g_utf8_strlen(t, -1) > 46) {
 			char *cut = g_utf8_substring(t, 0, 46);
 			snprintf(out, n, "%s…", cut);
@@ -1112,7 +1322,8 @@ static void name_of(const char *key, char *out, size_t n) {
 		else if (!strcmp(base, "quick.desktop")) snprintf(out, n, "Quick settings");
 		else {
 			char *name = desktop_get(key + 4, "Name");
-			snprintf(out, n, "%s", name ? name : "");
+			if (open_count(key) > 1) snprintf(out, n, "%s  ·  %d windows", name ? name : "", open_count(key));
+			else snprintf(out, n, "%s", name ? name : "");
 			g_free(name);
 		}
 	}
@@ -1121,9 +1332,10 @@ static void name_of(const char *key, char *out, size_t n) {
 static gboolean tag_step(gpointer u) {
 	(void)u;
 	double old_x = D.tag_x, old_a = D.tag_alpha;
-	D.tag_x += (D.tag_goal - D.tag_x) * 0.24;
-	D.tag_alpha += ((D.tag_on ? 1.0 : 0.0) - D.tag_alpha) * (D.tag_on ? 0.20 : 0.28);
-	D.tag_vx = D.tag_x - old_x, D.tag_vy = (D.tag_alpha - old_a) * 12;
+	double f = frame_ms() / 16.0;        /* same speed on every screen: the numbers below are for 60 Hz */
+	D.tag_x += (D.tag_goal - D.tag_x) * (1 - pow(1 - 0.24, f));
+	D.tag_alpha += ((D.tag_on ? 1.0 : 0.0) - D.tag_alpha) * (1 - pow(1 - (D.tag_on ? 0.20 : 0.28), f));
+	D.tag_vx = (D.tag_x - old_x) / f, D.tag_vy = (D.tag_alpha - old_a) * 12 / f;
 	gwin_redraw(D.tag);
 	if (fabs(D.tag_goal - D.tag_x) < 0.4 && fabs(D.tag_alpha - (D.tag_on ? 1 : 0)) < 0.02) {
 		D.tag_x = D.tag_goal, D.tag_alpha = D.tag_on ? 1 : 0;
@@ -1143,7 +1355,8 @@ static void label_for(const char *key) {
 		double goal = 130 + position_of(key) + item_width(key) / 2.0;
 		if (D.tag_alpha < 0.05) {
 			D.tag_x = goal, D.tag_alpha = 0;
-			gwin_move_resize(D.tag, D.win->x - 130, D.win->y - 40, D.width + 260, 70);
+			/* just above the grown icon, where the dock comes to rest: it may still be sliding up */
+			gwin_move_resize(D.tag, D.win->x - 130, D.monitor.y + D.monitor.h - HEIGHT - 8 - (int)(11 * D.scale) - 50, D.width + 260, 70);
 			gwin_show(D.tag);
 			gwin_input_rects(D.tag, NULL, 0);     /* clicks go through */
 		}
@@ -1151,7 +1364,7 @@ static void label_for(const char *key) {
 		D.tag_goal = goal, D.tag_on = true;
 		gwin_raise(D.tag);
 	}
-	if (!D.tag_anim) D.tag_anim = g_timeout_add(16, tag_step, NULL);
+	if (!D.tag_anim) D.tag_anim = g_timeout_add(frame_ms(), tag_step, NULL);
 }
 
 static void draw_tag(GWin *w, cairo_t *cr) {
@@ -1189,7 +1402,8 @@ static void preview_ready(GPid pid, gint status, gpointer u) {
 	g_spawn_close_pid(pid);
 	(void)status;
 	if (!D.hover || strcmp(D.hover, key) || D.dragging || D.menu || !D.shown) { g_free(key); return; }
-	Window w = (Window)atol(key + 4);
+	Window w = front_window(key);
+	if (!w) { g_free(key); return; }
 	char path[700], tmp[720];
 	snprintf(path, sizeof path, "%s/nival-preview-%lu.png", G.run, w);
 	snprintf(tmp, sizeof tmp, "%s.new.png", path);
@@ -1215,7 +1429,8 @@ static void preview_ready(GPid pid, gint status, gpointer u) {
 	cairo_surface_destroy(raw);
 	char *t = window_title(w);
 	char *cut = g_utf8_substring(t, 0, MIN(42, g_utf8_strlen(t, -1)));
-	snprintf(D.shot_title, sizeof D.shot_title, "%s", cut);
+	if (open_count(key) > 1) snprintf(D.shot_title, sizeof D.shot_title, "%.90s  (%d open)", cut, open_count(key));
+	else snprintf(D.shot_title, sizeof D.shot_title, "%s", cut);
 	g_free(cut), g_free(t);
 	int pw = MAX(pw0, 180) + 16, ph = ph0 + 40;
 	Mon *g = &D.monitor;
@@ -1234,8 +1449,8 @@ static gboolean show_preview(gpointer u) {
 	D.preview_timer = 0;
 	if (!D.hover || strcmp(D.hover, key) || D.dragging || D.menu || !D.shown) { g_free(key); return G_SOURCE_REMOVE; }
 	char tmp[720], id[32];
-	snprintf(tmp, sizeof tmp, "%s/nival-preview-%lu.png.new.png", G.run, (Window)atol(key + 4));
-	snprintf(id, sizeof id, "%lu", (Window)atol(key + 4));
+	snprintf(tmp, sizeof tmp, "%s/nival-preview-%lu.png.new.png", G.run, front_window(key));
+	snprintf(id, sizeof id, "%lu", front_window(key));
 	const char *argv[] = {"maim", "-u", "-i", id, tmp, NULL};
 	GPid pid;
 	if (g_spawn_async(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD |
@@ -1281,7 +1496,7 @@ static void hovering(const char *key) {
 	char np[700];
 	snprintf(np, sizeof np, "%s/no-preview", D.modern);
 	if (D.preview_timer) { g_source_remove(D.preview_timer); D.preview_timer = 0; }
-	if (key && key_is(key, "win:") && !exists_file(np)) D.preview_timer = g_timeout_add(450, show_preview, g_strdup(key));
+	if (open_count(key) && !exists_file(np)) D.preview_timer = g_timeout_add(450, show_preview, g_strdup(key));
 }
 
 /* ------------------------------------------------------------ mouse on the dock */
@@ -1299,8 +1514,9 @@ static void dock_event(GWin *w, XEvent *e) {
 			D.press_key = g_strdup(key);
 			D.press_x = e->xbutton.x, D.press_y = e->xbutton.y;
 			D.press_offset = e->xbutton.x - position_of(key);
-		} else if (e->xbutton.button == 2 && key && key_is(key, "win:")) {
-			close_window((Window)atol(key + 4));
+		} else if (e->xbutton.button == 2 && key) {        /* middle click: another window of a pinned app; closes the others */
+			if (key_is(key, "app:")) launch(key);
+			else close_window(front_window(key));
 		}
 		break;
 	}
@@ -1393,6 +1609,7 @@ static void icons_changed(void) {
 	g_hash_table_iter_init(&it, D.entries);
 	while (g_hash_table_iter_next(&it, &k, &v)) {
 		Entry *e = v;
+		if (e->stand_in && e->icon) { cairo_surface_destroy(e->icon); e->icon = NULL; }
 		if (!e->icon) e->tried = false;
 	}
 	refresh();
@@ -1409,6 +1626,7 @@ void dock_start(void) {
 	D.items = g_ptr_array_new_with_free_func(g_free);
 	D.order = g_ptr_array_new_with_free_func(g_free);
 	D.entries = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, free_entry);
+	D.groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_group);
 	D.bounce = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free);
 	D.aimed = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 	D.strips = g_ptr_array_new();
@@ -1443,8 +1661,11 @@ const long *dock_recent(int *n) { *n = D.nrecent; return D.recent; }
 GArray *dock_windows(void) { return windows(); }
 
 cairo_surface_t *dock_icon(Window w) {
-	char key[40];
-	snprintf(key, sizeof key, "win:%lu", w);
-	Entry *e = g_hash_table_lookup(D.entries, key);
-	return e ? e->icon : NULL;
+	for (unsigned i = 0; i < D.items->len; i++) {
+		const char *k = g_ptr_array_index(D.items, i);
+		if (!holds(k, w)) continue;
+		Entry *e = g_hash_table_lookup(D.entries, k);
+		return e ? e->icon : NULL;
+	}
+	return NULL;
 }

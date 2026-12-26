@@ -1,0 +1,14 @@
+#!/bin/sh
+# Sound over HDMI next to the laptop speakers, but only while a screen is plugged in there. Before, the output was
+# always listed, and sound jumped to it (silence) when headphones went in or on another PC.      only for testing: TV=1 or TV=0
+have() { pactl list short sinks 2>/dev/null | grep -q nival_tv_hdmi; }
+tv=0; for s in /sys/class/drm/card*-HDMI*/status /sys/class/drm/card*-DP*/status; do [ -r "$s" ] && read -r x < "$s" && [ "$x" = connected ] && tv=1; done
+tv=${TV:-$tv}
+# graphics cards with a sound card of their own already offer HDMI by themselves
+[ -z "$TV" ] && pactl list cards 2>/dev/null | grep -q '\[Out\] HDMI' && tv=0
+if [ $tv = 1 ]; then
+    have || pactl load-module module-alsa-sink device="${DEV:-hdmi:0,0}" sink_name=nival_tv_hdmi "sink_properties=device.description='TV / Monitor (HDMI)' priority.session=600" channels=2 >/dev/null 2>&1
+else
+    pactl list short modules 2>/dev/null | awk '/sink_name=nival_tv_hdmi/{print $1}' | while read -r m; do pactl unload-module "$m"; done
+fi
+exit 0

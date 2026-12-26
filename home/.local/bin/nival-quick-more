@@ -69,9 +69,9 @@ case $c in
     "Network check"*) exec "/usr/lib/nival/bin/netcheck" ;;
     Volume*) a=$(printf 'Louder\nQuieter\nMute / unmute\nMixer\n' | menu "Volume: $(vol)" 1 4)
         case $a in
-            Louder) wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+; exec "$0" ;;
-            Quieter) wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-; exec "$0" ;;
-            Mute*) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; exec "$0" ;;
+            Louder) wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+; exec "$HOME/.local/bin/nival-quick-more" ;;
+            Quieter) wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-; exec "$HOME/.local/bin/nival-quick-more" ;;
+            Mute*) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; exec "$HOME/.local/bin/nival-quick-more" ;;
             Mixer) exec pavucontrol ;;
         esac ;;
     Bluetooth*) if ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && command -v blueman-manager >/dev/null; then blueman-manager &

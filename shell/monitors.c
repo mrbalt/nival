@@ -8,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define SCREENS 8
+#define SCREENS 16
 #define NATIVE "Same as resolution"
 
 static char *SIDES[] = {"Right of main", "Left of main", "Above main", "Below main", "Mirror main"};
@@ -18,6 +18,7 @@ static const char *SIZES[] = {"3840x2160", "3200x1800", "2560x1600", "2560x1440"
 
 typedef struct {
 	char name[32], rotate[12], mode[16], rate[12], best[16];
+	char panel[20];              /* which physical screen this is, from its EDID */
 	bool connected, primary, on;
 	int w, h, x, y;
 	GPtrArray *modes;            /* char* resolution */
@@ -25,7 +26,7 @@ typedef struct {
 } Output;
 
 typedef struct {
-	char name[32], mode[16], rate[12], desktop[24];
+	char name[32], mode[16], rate[12], desktop[24], panel[20];
 	bool on, main, has_pos;
 	int side, rotate, pos[2];
 	double offset;
@@ -64,9 +65,29 @@ static void outputs_free(Outputs *all) {
 	memset(all, 0, sizeof *all);
 }
 
+/* screens list 59.93, 59.96, 60.00 and 60.01: that is one choice. Keep the roundest, fastest first */
+static double off_round(const char *rate) { return fabs(atof(rate) - round(atof(rate))); }
+
+static void add_rate(GPtrArray *list, const char *rate) {
+	for (unsigned q = 0; q < list->len; q++)
+		if (fabs(atof(list->pdata[q]) - atof(rate)) < 0.5) {
+			if (off_round(rate) < off_round(list->pdata[q])) g_free(list->pdata[q]), list->pdata[q] = g_strdup(rate);
+			return;
+		}
+	unsigned at = 0;
+	while (at < list->len && atof(list->pdata[at]) > atof(rate)) at++;
+	g_ptr_array_insert(list, (int)at, g_strdup(rate));
+}
+
+static const char *same_rate(GPtrArray *list, const char *rate) {
+	for (unsigned q = 0; q < list->len; q++)
+		if (*rate && fabs(atof(list->pdata[q]) - atof(rate)) < 0.5) return list->pdata[q];
+	return NULL;
+}
+
 static void query(Outputs *all) {
 	outputs_free(all);
-	const char *argv[] = {"xrandr", "--query", NULL};
+	const char *argv[] = {"xrandr", "--query", "--props", NULL};
 	char *text = command(argv, NULL, NULL);
 	char **lines = g_strsplit(text, "\n", -1);
 	GRegex *head = g_regex_new("^(\\S+) (connected|disconnected)( primary)?(?: (\\d+)x(\\d+)\\+(\\d+)\\+(\\d+))?( left| right| inverted)?", 0, 0, NULL);
@@ -91,6 +112,10 @@ static void query(Outputs *all) {
 			g_match_info_free(m);
 			continue;
 		}
+		if (cur && !*cur->panel && strstr(lines[i], "00ffffffffffff00")) {
+			const char *id = strstr(lines[i], "00ffffffffffff00") + 16;      /* maker, model, serial number */
+			if (strlen(id) >= 16) snprintf(cur->panel, sizeof cur->panel, "%.16s", id);
+		}
 		g_match_info_free(m);
 		m = NULL;                /* the next match may not run; never free this one twice */
 		if (cur && g_regex_match(mode, lines[i], 0, &m)) {
@@ -106,9 +131,7 @@ static void query(Outputs *all) {
 					g_ptr_array_add(cur->rates, g_ptr_array_new_with_free_func(g_free));
 				}
 				GPtrArray *list = cur->rates->pdata[k];
-				bool seen = false;
-				for (unsigned q = 0; q < list->len; q++) seen |= !strcmp(list->pdata[q], rate);
-				if (!seen) g_ptr_array_add(list, g_strdup(rate));
+				add_rate(list, rate);
 				if (strchr(flags, '*'))
 					snprintf(cur->mode, sizeof cur->mode, "%s", res), snprintf(cur->rate, sizeof cur->rate, "%s", rate);
 				if (strchr(flags, '+') && !*cur->best) snprintf(cur->best, sizeof cur->best, "%s", res);
@@ -152,6 +175,13 @@ static int rotation_index(const char *s) {
 	return 0;
 }
 
+static const char *highest_rate(GPtrArray *rates) {
+	const char *best = rates->len ? rates->pdata[0] : "";
+	for (unsigned i = 1; i < rates->len; i++)
+		if (atof(rates->pdata[i]) > atof(best)) best = rates->pdata[i];
+	return best;
+}
+
 /* the live layout in the same form as the saved file */
 static void current_settings(Outputs *outs, Settings *out) {
 	const char *main_name = NULL;
@@ -166,6 +196,7 @@ static void current_settings(Outputs *outs, Settings *out) {
 		if (!o->connected || !o->modes->len) continue;
 		Setting *s = &out->s[out->n++];
 		snprintf(s->name, sizeof s->name, "%s", o->name);
+		snprintf(s->panel, sizeof s->panel, "%s", o->panel);
 		s->on = o->on;
 		snprintf(s->mode, sizeof s->mode, "%s", *o->mode ? o->mode : o->best);
 		snprintf(s->rate, sizeof s->rate, "%s", o->rate);
@@ -272,11 +303,34 @@ static void load(Settings *out, int *dpi) {
 			Setting *s = &out->s[out->n++];
 			s->on = true;
 			snprintf(s->desktop, sizeof s->desktop, NATIVE);
-			p = skip(json_string(p, s->name, sizeof s->name));
+			char key[64];
+			p = skip(json_string(p, key, sizeof key));
+			char *at = strchr(key, '@');         /* "eDP-1@0dae601500000000": the plug and the screen on it */
+			if (at) *at = 0, snprintf(s->panel, sizeof s->panel, "%.16s", at + 1);
+			snprintf(s->name, sizeof s->name, "%.31s", key);
 			p = skip(json_output(p, s));
 		}
 	}
 	g_free(text);
+}
+
+/* what was saved for the screens that are here now. Another PC or another monitor on the same plug has its own
+ * settings; older files do not say which screen they meant: they count if that screen can show what was saved */
+static void mine(Settings *all, Outputs *outs) {
+	Settings here = {0};
+	for (int i = 0; i < outs->n; i++) {
+		Output *o = &outs->o[i];
+		Setting *best = NULL;
+		if (!o->connected) continue;
+		for (int k = 0; k < all->n; k++) {
+			Setting *s = &all->s[k];
+			if (strcmp(s->name, o->name)) continue;
+			if (*o->panel && !strcmp(s->panel, o->panel)) { best = s; break; }
+			if (!*s->panel && mode_index(o, s->mode) >= 0) best = s;
+		}
+		if (best) here.s[here.n] = *best, snprintf(here.s[here.n++].panel, sizeof best->panel, "%s", o->panel);
+	}
+	*all = here;
 }
 
 static void save(Settings *now_, int dpi) {
@@ -284,8 +338,11 @@ static void save(Settings *now_, int dpi) {
 	int old;
 	load(&saved, &old);
 	for (int i = 0; i < now_->n; i++) {
-		Setting *s = setting(&saved, now_->s[i].name);
+		Setting *s = NULL;
+		for (int k = 0; k < saved.n && !s; k++)
+			if (!strcmp(saved.s[k].name, now_->s[i].name) && !strcmp(saved.s[k].panel, now_->s[i].panel)) s = &saved.s[k];
 		if (!s && saved.n < SCREENS) s = &saved.s[saved.n++];
+		if (!s) s = setting(&saved, now_->s[i].name);      /* full: the oldest one for this plug makes room */
 		if (s) *s = now_->s[i];
 	}
 	GString *j = g_string_new("{\n  \"outputs\": {");
@@ -293,9 +350,9 @@ static void save(Settings *now_, int dpi) {
 		Setting *s = &saved.s[i];
 		char off[G_ASCII_DTOSTR_BUF_SIZE];
 		g_ascii_dtostr(off, sizeof off, s->offset);
-		g_string_append_printf(j, "%s\n    \"%s\": {\n      \"offset\": %s,\n      \"on\": %s,\n      \"main\": %s,\n"
+		g_string_append_printf(j, "%s\n    \"%s%s%s\": {\n      \"offset\": %s,\n      \"on\": %s,\n      \"main\": %s,\n"
 		                       "      \"mode\": \"%s\",\n      \"rate\": \"%s\",\n      \"desktop\": \"%s\",\n"
-		                       "      \"side\": \"%s\",\n      \"rotate\": \"%s\"", i ? "," : "", s->name, off,
+		                       "      \"side\": \"%s\",\n      \"rotate\": \"%s\"", i ? "," : "", s->name, *s->panel ? "@" : "", s->panel, off,
 		                       s->on ? "true" : "false", s->main ? "true" : "false", s->mode, s->rate, s->desktop,
 		                       SIDES[s->side], ROTATIONS[s->rotate]);
 		if (s->has_pos) g_string_append_printf(j, ",\n      \"pos\": [%d, %d]", s->pos[0], s->pos[1]);
@@ -413,15 +470,8 @@ static GPtrArray *build(Settings *in, Outputs *outs, bool exact) {
 		if (exact && s->has_pos) r.x = s->pos[0], r.y = s->pos[1];
 		const char *res = mode_index(o, s->mode) >= 0 ? s->mode : o->best;
 		GPtrArray *rates = o->rates->pdata[mode_index(o, res)];
-		const char *rate = NULL;
-		for (unsigned q = 0; q < rates->len; q++)
-			if (!strcmp(rates->pdata[q], s->rate)) rate = rates->pdata[q];
-		for (unsigned q = 0; !rate && q < rates->len; q++) {
-			const char *best = rates->pdata[0];
-			for (unsigned t = 1; t < rates->len; t++)
-				if (fabs(atof(rates->pdata[t]) - 60) < fabs(atof(best) - 60)) best = rates->pdata[t];
-			rate = best;
-		}
+		const char *rate = same_rate(rates, s->rate);
+		if (!rate) rate = highest_rate(rates);      /* nothing chosen: 120, 144, 165 Hz screens run at full speed */
 		ADD("--output"), ADD(o->name), ADD("--mode"), ADD(res), ADD("--rate"), ADD(rate), ADD("--rotate"),
 		    ADD(ROTATIONS[s->rotate]);
 		int w = (int)r.w, h = (int)r.h;
@@ -554,7 +604,13 @@ int monitors_apply_saved(void) {
 	int dpi;
 	query(&o);
 	load(&s, &dpi);
+	mine(&s, &o);
 	GPtrArray *cmd = build(&s, &o, false);
+	if (cmd && getenv("NIVAL_MONITORS_DRY")) {      /* only show what would run */
+		for (unsigned i = 0; i < cmd->len && cmd->pdata[i]; i++) printf("%s ", (char *)cmd->pdata[i]);
+		puts("");
+		return 0;
+	}
 	if (cmd) {
 		static Remembered saved[128];
 		int n = remember_windows(saved, 128);
@@ -601,6 +657,7 @@ static void read_all_again(void) {
 	Settings saved;
 	int dpi;
 	load(&saved, &dpi);
+	mine(&saved, &M.outs);
 	for (int i = 0; i < saved.n; i++) {
 		Setting *s = setting(&M.set, saved.s[i].name);
 		if (s) s->side = saved.s[i].side, s->offset = saved.s[i].offset;
@@ -686,22 +743,19 @@ static void apply(void) {
 	outputs_free(&o);
 }
 
-static void set_rate_near_60(Setting *s) {
+static void set_highest_rate(Setting *s) {
 	Output *o = output(&M.outs, s->name);
 	int k = mode_index(o, s->mode);
 	if (k < 0) return;
 	GPtrArray *rates = o->rates->pdata[k];
-	const char *best = rates->len ? rates->pdata[0] : "";
-	for (unsigned i = 1; i < rates->len; i++)
-		if (fabs(atof(rates->pdata[i]) - 60) < fabs(atof(best) - 60)) best = rates->pdata[i];
-	snprintf(s->rate, sizeof s->rate, "%s", best);
+	snprintf(s->rate, sizeof s->rate, "%s", highest_rate(rates));
 }
 
 static void pick_mode(int i, void *p) {
 	Setting *s = &M.set.s[M.tab];
 	Output *o = output(&M.outs, s->name);
 	if (i < (int)o->modes->len) snprintf(s->mode, sizeof s->mode, "%s", (char *)o->modes->pdata[i]);
-	set_rate_near_60(s);
+	set_highest_rate(s);
 	settings_redraw();
 }
 
@@ -841,11 +895,18 @@ void monitors_draw(UI *u, Rect r) {
 	row_label(u, "Resolution", r.x, y);
 	ui_combo(u, "mode", (Rect){cx, y, cw, 32}, s->mode, (char **)o->modes->pdata, (int)o->modes->len, pick_mode, NULL);
 	y += 36;
-	row_label(u, "Refresh rate (Hz)", r.x, y);
+	row_label(u, "Refresh rate", r.x, y);
 	int k = mode_index(o, s->mode);
 	GPtrArray *rates = k >= 0 ? o->rates->pdata[k] : NULL;
-	ui_combo(u, "rate", (Rect){cx, y, cw, 32}, s->rate, rates ? (char **)rates->pdata : NULL, rates ? (int)rates->len : 0,
-	         pick_rate, NULL);
+	static char hz[16][24], *hzs[16];
+	char now_hz[24];
+	int nhz = 0;
+	for (; rates && nhz < 16 && nhz < (int)rates->len; nhz++) {
+		snprintf(hz[nhz], sizeof hz[nhz], "%.0f Hz%s", atof(rates->pdata[nhz]), !nhz && rates->len > 1 ? " (smoothest)" : "");
+		hzs[nhz] = hz[nhz];
+	}
+	snprintf(now_hz, sizeof now_hz, "%.0f Hz", atof(s->rate));
+	ui_combo(u, "rate", (Rect){cx, y, cw, 32}, now_hz, hzs, nhz, pick_rate, NULL);
 	y += 36;
 	row_label(u, "Desktop size (scaling)", r.x, y);
 	static char *desktops[10];
@@ -862,8 +923,8 @@ void monitors_draw(UI *u, Rect r) {
 	ui_combo(u, "rotate", (Rect){cx, y, cw, 32}, ROTATIONS[s->rotate], ROTATIONS, 4, pick_rotate, NULL);
 	y += 36;
 	row_label(u, "Quick picks", r.x, y);
-	const char *picks[3][3] = {{"4K sharp 60 Hz", "3840x2160", NATIVE}, {"2K 60 Hz", "3840x2160", "2560x1440"},
-	                           {"1080p fast 60 Hz", "1920x1080", NATIVE}};
+	const char *picks[3][3] = {{"4K sharp", "3840x2160", NATIVE}, {"2K", "3840x2160", "2560x1440"},
+	                           {"1080p fast", "1920x1080", NATIVE}};
 	x = cx;
 	for (int i = 0; i < 3; i++) {
 		if (mode_index(o, picks[i][1]) < 0) continue;
@@ -871,7 +932,7 @@ void monitors_draw(UI *u, Rect r) {
 		if (ui_button(u, picks[i][0], (Rect){x, y, w, 32}, picks[i][0], UI_ROUND)) {
 			snprintf(s->mode, sizeof s->mode, "%s", picks[i][1]);
 			snprintf(s->desktop, sizeof s->desktop, "%s", picks[i][2]);
-			set_rate_near_60(s);
+			set_highest_rate(s);
 			u->again = true;
 		}
 		x += w + 8;

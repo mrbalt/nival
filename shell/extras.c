@@ -49,8 +49,8 @@ void display_draw(UI *u, Rect r) {
 	double v = E.bright;
 	if (ui_slider(u, "bright", (Rect){r.x + 8, r.y + 26, r.w - 90, 24}, &v, 2, 100)) E.bright = round(v), E.pending = true;
 	if (E.pending && now() - E.sent_at > 0.05) {
-		char cmd[64];
-		snprintf(cmd, sizeof cmd, "brightnessctl -q set %d%%", (int)E.bright);
+		char cmd[160];                /* two graphics chips can mean two backlights: only one is real, set both */
+		snprintf(cmd, sizeof cmd, "for b in /sys/class/backlight/*; do brightnessctl -q -c backlight -d \"${b##*/}\" set %d%%; done", (int)E.bright);
 		sh(cmd);
 		E.pending = false, E.sent_at = now();
 	}

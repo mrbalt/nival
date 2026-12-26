@@ -10,6 +10,7 @@ pkill -f "xinput test-xi2"
 pkill -f super-tap
 pkill -x nival-events
 pkill -f 'nival-preload learn'
+pkill -x nival-applearn
 pkill -f dock-preview
 pkill -f dock-hide
 pkill -f dock-fit
@@ -29,16 +30,18 @@ picom --config "$PC" >/dev/null 2>&1 &
 pkill -f "xinput test-xi2"
 pkill -f super-tap
 pkill -x nival-events
-"/usr/lib/nival/bin/super-tap" >/dev/null 2>&1 &
+[ -x "$HOME/.local/bin/nival-desk" ] || "/usr/lib/nival/bin/super-tap" >/dev/null 2>&1 &
 # notifications come from the dock now, unless the old ones were asked for
 [ -e "$HOME/.config/modern/old-notify" ] && { dunst >/dev/null 2>&1 & }
-pgrep -f bin/warmup >/dev/null || { setsid "/usr/lib/nival/bin/warmup" >/dev/null 2>&1 & }
+[ -x "$HOME/.local/bin/nival-applearn" ] || pgrep -f bin/warmup >/dev/null || { setsid "/usr/lib/nival/bin/warmup" >/dev/null 2>&1 & }
 sh "$HOME/.config/modern/session.sh" >/dev/null 2>&1
 "/usr/lib/nival/bin/boot-times" >/dev/null 2>&1 &
 # learn which apps you use; once per login, load them into spare RAM so they open faster
-"/usr/lib/nival/bin/nival-preload" learn >/dev/null 2>&1 &
+WARM="$HOME/.local/bin/nival-applearn"; { [ -x "$WARM" ] && [ ! -e "$HOME/.config/modern/no-preload" ]; } || WARM=
+if [ -n "$WARM" ]; then grep -q "^lite" /run/nival-perf 2>/dev/null || "$WARM" >/dev/null 2>&1 &
+else "/usr/lib/nival/bin/nival-preload" learn >/dev/null 2>&1 & fi
 mk="${XDG_RUNTIME_DIR:-/tmp}/preload.done"
-[ -e "$mk" ] || { touch "$mk"; (sleep 45; "/usr/lib/nival/bin/nival-preload" load) >/dev/null 2>&1 & }
+[ -n "$WARM" ] || [ -e "$mk" ] || { touch "$mk"; (sleep 45; "/usr/lib/nival/bin/nival-preload" load) >/dev/null 2>&1 & }
 # apps picked in the first-boot setup: install them once, with a progress window
 q="$HOME/.config/modern/install-on-login"
 if [ -s "$q" ]; then
@@ -59,8 +62,10 @@ if [ -f "$b" ] && ! flatpak info org.nival.Obscurant >/dev/null 2>&1 && ! pgrep 
           notify-send -u critical "Obscurant could not be set up" "Check the internet connection; it will try again at the next login."
       fi ) >/dev/null 2>&1 &
 fi
+# processors with fast and slow cores: keeps a game's hardest working threads on the fast ones (leaves at once on others)
+pkill -x nival-cores; [ -x "$HOME/.local/bin/nival-cores" ] && { setsid "$HOME/.local/bin/nival-cores" >/dev/null 2>&1 & }
 # pops up the Wi-Fi sign-in window when a network wants you to sign in first
-"/usr/lib/nival/bin/portal-watch" >/dev/null 2>&1 &
+[ -x "$HOME/.local/bin/nival-desk" ] || "/usr/lib/nival/bin/portal-watch" >/dev/null 2>&1 &
 # live USB: once per boot, a welcome window with what people come for (Wi-Fi, installing).
 # Before this there was no way to reach the installer except the app menu.
 wm="${XDG_RUNTIME_DIR:-/tmp}/welcome.done"

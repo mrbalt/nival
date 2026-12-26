@@ -54,6 +54,7 @@ void rim(cairo_t *cr, double x0, double y0, double x1, double y1, const double *
 PangoLayout *text(cairo_t *cr, const char *font, const char *s);
 void text_size(PangoLayout *l, int *w, int *h);
 cairo_surface_t *icon_load(const char *name, int size);   /* theme name or path; NULL while it is being made */
+extern bool icon_waiting;
 cairo_surface_t *icon_from_argb(const unsigned long *data, int w, int h, int size);
 void glass_clear(cairo_t *cr);
 
@@ -74,6 +75,7 @@ Mon monitor_of_mouse(void);
 
 /* misc */
 char *slurp(const char *path);
+const char *battery_file(const char *what);   /* the laptop's battery: BAT0, BAT1, BATT... */
 double now(void);
 void launch_desktop(const char *path);             /* runs a .desktop file's program */
 char *desktop_get(const char *path, const char *key);   /* a key from [Desktop Entry] */
@@ -95,3 +97,5 @@ void glass_panel(cairo_t *cr, double w, double h, bool urgent);
 cairo_surface_t *png_fit(const char *path, int w, int h);       /* a PNG scaled to fit, or NULL */
 cairo_surface_t *icon_symbolic(const char *name, int size);      /* name-symbolic in white, else name */
 void gwin_opacity(GWin *w, double a);
+/* time between two animation frames on the fastest screen that is on: 16 ms at 60 Hz, 7 at 144, 5 at 200 */
+int frame_ms(void);

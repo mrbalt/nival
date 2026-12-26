@@ -45,6 +45,7 @@ void ui_glass_surface(UI *u, Rect r, double radius, double hover, bool on, doubl
 
 /* controls; flags below */
 enum { UI_ON = 1, UI_ROUND = 2, UI_DISABLED = 4, UI_BOLD = 8 };
+bool ui_hit(UI *u, const char *id, Rect r);                   /* a click on something you draw yourself */
 bool ui_button(UI *u, const char *id, Rect r, const char *label, int flags);
 bool ui_slider(UI *u, const char *id, Rect r, double *value, double lo, double hi);
 bool ui_entry(UI *u, const char *id, Rect r, GString *text, const char *placeholder, bool *enter);

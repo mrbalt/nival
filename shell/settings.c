@@ -90,7 +90,7 @@ static gboolean frame(gpointer u) {
 }
 
 void settings_redraw(void) {
-	if (S.win && !S.frame) S.frame = g_timeout_add(12, frame, NULL);
+	if (S.win && !S.frame) S.frame = g_timeout_add(frame_ms(), frame, NULL);
 }
 
 static void icons_ready(void) {
@@ -157,7 +157,7 @@ static void status_line(void) {
 	double disk = statvfs("/", &v) == 0 ? (double)v.f_bavail * v.f_frsize / 1e9 : 0;
 	int n = snprintf(S.info, sizeof S.info, "RAM %.1f of %.1f GB free   •   Disk %.0f GB free", avail / 1048576,
 	                 total / 1048576, disk);
-	char *cap = slurp("/sys/class/power_supply/BAT0/capacity");
+	char *cap = slurp(battery_file("capacity"));
 	g_strstrip(cap);
 	if (*cap) snprintf(S.info + n, sizeof S.info - (size_t)n, "   •   Battery %s%%", cap);
 	g_free(cap);
@@ -474,7 +474,7 @@ static double picked_at;
 
 static void battery_draw(UI *u, Rect r, bool heading) {
 	double y = r.y;
-	char *cap = line_of("/sys/class/power_supply/BAT0/capacity", "?");
+	char *cap = line_of(battery_file("capacity"), "?");
 	char title[48];
 	snprintf(title, sizeof title, "Battery %s%%", cap);
 	g_free(cap);
@@ -487,7 +487,7 @@ static void battery_draw(UI *u, Rect r, bool heading) {
 	if (!ready) {
 		snprintf(state, sizeof state, "Power modes are not set up yet.");
 	} else {
-		char *st = line_of("/sys/class/power_supply/BAT0/status", "");
+		char *st = line_of(battery_file("status"), "");
 		snprintf(state, sizeof state, "%s  •  %s", st, !strcmp(w[2], "1") ? "plugged in" : "on battery");
 		g_free(st);
 	}
@@ -861,6 +861,7 @@ int main(int argc, char **argv) {
 	XSetLocaleModifiers("");
 	signal(SIGPIPE, SIG_IGN);
 	glass_init();
+	if (!strcmp(name, "nival-quick") || (argc > 1 && !strcmp(argv[1], "quick"))) return quick_main();
 	glass_icons_changed = icons_ready;
 	S.search = g_string_new(NULL);
 	sides[0].pending = sides[1].pending = -1;

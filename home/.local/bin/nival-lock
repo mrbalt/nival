@@ -49,7 +49,7 @@ save_power() {
     off=0
     while sleep 10; do
         if xset q | grep -q 'Monitor is Off' && [ "$(cat /sys/class/power_supply/A[CD]*/online 2>/dev/null | head -1)" != 1 ] \
-           && [ "$("$HOME/.local/bin/nival-awake" check)" = idle ]; then off=$((off+10)); else off=0; fi
+           && [ "$("$HOME/.local/bin/nival-desk" check)" = idle ]; then off=$((off+10)); else off=0; fi
         [ $off -ge 300 ] && { off=0; note "going to sleep"; doas -n /usr/sbin/zzz; note "woke up"; }
     done
 }

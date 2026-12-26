@@ -249,6 +249,8 @@ static bool clicked(UI *u, const char *id, Rect r, bool disabled) {
 	return hot && u->released && u->active && !strcmp(u->active, id);
 }
 
+bool ui_hit(UI *u, const char *id, Rect r) { return clicked(u, id, r, false); }
+
 bool ui_button(UI *u, const char *id, Rect r, const char *label, int flags) {
 	bool disabled = flags & UI_DISABLED;
 	bool hot = ui_inside(u, r) && !disabled;
@@ -340,6 +342,9 @@ static bool entry(UI *u, const char *id, Rect r, GString *s, const char *placeho
 	snprintf(key, sizeof key, "%s#hover", id);
 	double hover = ui_ease(u, key, hot || focused ? 1 : 0, 16);
 	ui_glass_surface(u, r, r.h / 2, hover * 0.6, false, 0, false);
+	bool plain = g_str_has_prefix(id, "plain:");     /* not a search box: no magnifier */
+	double in = plain ? 18 : 36;
+	if (!plain) {
 	cairo_set_source_rgba(cr, 1, 1, 1, 0.75);       /* magnifier */
 	cairo_set_line_width(cr, 1.6);
 	double mx = r.x + 20, my = r.y + r.h / 2 - 1.5;
@@ -349,21 +354,22 @@ static bool entry(UI *u, const char *id, Rect r, GString *s, const char *placeho
 	cairo_move_to(cr, mx + 4, my + 4);
 	cairo_line_to(cr, mx + 8, my + 8);
 	cairo_stroke(cr);
+	}
 	bool empty = !s->len;
 	GString *dots = g_string_new(NULL);
 	for (long i = secret ? g_utf8_strlen(s->str, -1) : 0; i > 0; i--) g_string_append(dots, "•");
 	PangoLayout *l = text(cr, "Inter 11", empty ? placeholder : secret ? dots->str : s->str);
 	g_string_free(dots, TRUE);
-	pango_layout_set_width(l, (int)(r.w - 52) * PANGO_SCALE);
+	pango_layout_set_width(l, (int)(r.w - in - 16) * PANGO_SCALE);
 	pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_START);
 	int tw, th;
 	text_size(l, &tw, &th);
-	cairo_move_to(cr, r.x + 36, r.y + (r.h - th) / 2);
+	cairo_move_to(cr, r.x + in, r.y + (r.h - th) / 2);
 	cairo_set_source_rgba(cr, 1, 1, 1, empty ? 0.5 : 1);
 	pango_cairo_show_layout(cr, l);
 	g_object_unref(l);
 	if (focused && fmod(now(), 1.1) < 0.6) {        /* caret-color: #ffffff */
-		double cx = r.x + 36 + (empty ? 0 : MIN(tw, r.w - 52)) + 1;
+		double cx = r.x + in + (empty ? 0 : MIN(tw, r.w - in - 16)) + 1;
 		cairo_rectangle(cr, cx, r.y + 9, 1.5, r.h - 18);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.95);
 		cairo_fill(cr);

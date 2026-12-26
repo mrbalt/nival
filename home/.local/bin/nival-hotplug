@@ -1,15 +1,26 @@
 #!/bin/sh
 # Turn screens on (or off) by themselves when a cable is plugged in or pulled out.
-state() { cat /sys/class/drm/card*-*/status 2>/dev/null | tr '\n' ' '; }
+state() { # into $now, without starting a program: this runs every 3 seconds
+    now=
+    for f in /sys/class/drm/card*-*/status; do one=; read -r one < "$f" 2>/dev/null; now="$now$one "; done
+}
 F="${XDG_RUNTIME_DIR:-/tmp}/nival-hotplug.fifo"; [ -p "$F" ] || mkfifo "$F"
 "$HOME/.local/bin/nival-monitors" apply
     "$HOME/.local/bin/nival-touch" map
-old=$(state)
+# sound may start a little later than the desktop
+( sleep 6; exec "$HOME/.local/bin/nival-tv-sound" ) &
+# Steam: set up at login, and again when it is installed or removed (looking costs no extra program)
+steam() { has=; for f in "$HOME/.local/share/flatpak" /var/lib/flatpak; do [ -e "$f/exports/share/applications/com.valvesoftware.Steam.desktop" ] && has=1; done; }
+( sleep 20; exec "$HOME/.local/bin/nival-steam" --setup ) >/dev/null 2>&1 &
+steam; had=$has
+state; old=$now
 while :; do
     read -t 3 _ <> "$F"
-    new=$(state); [ "$new" = "$old" ] && continue
+    steam; [ "$has" = "$had" ] || { had=$has; ( sleep 5; exec "$HOME/.local/bin/nival-steam" --setup ) >/dev/null 2>&1 & }
+    state; new=$now; [ "$new" = "$old" ] && continue
     old=$new
     "$HOME/.local/bin/nival-monitors" apply
     "$HOME/.local/bin/nival-touch" map
     "$HOME/.local/bin/nival-dock-restart"
+    ( sleep 2; exec "$HOME/.local/bin/nival-tv-sound" ) &
 done

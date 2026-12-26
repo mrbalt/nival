@@ -40,7 +40,7 @@ static void state(char *out, size_t n) {
 	localtime_r(&t, &lt);
 	char a[64];
 	strftime(a, sizeof a, "%I:%M|%p|%A, %B %-d", &lt);
-	char *cap = slurp("/sys/class/power_supply/BAT0/capacity"), *st = slurp("/sys/class/power_supply/BAT0/status");
+	char *cap = slurp(battery_file("capacity")), *st = slurp(battery_file("status"));
 	snprintf(out, n, "%s|%s|%s", a[0] == '0' ? a + 1 : a, g_strstrip(cap), g_strstrip(st));
 	g_free(cap), g_free(st);
 }

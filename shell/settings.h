@@ -39,3 +39,6 @@ void mac_draw(UI *u, Rect r);
 /* settings.c */
 void settings_redraw(void);
 void settings_close(void);
+
+/* quick.c */
+int quick_main(void);
