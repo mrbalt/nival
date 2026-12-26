@@ -7,13 +7,15 @@ mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs devtmpfs 
 mount -t tmpfs -o mode=755 tmpfs /run
 mkdir -p /run/nival/iso /run/nival/host /run/nival/sfs /run/nival/rw
 for m in loop squashfs overlay isofs vfat exfat ntfs3 ext4 nls_cp437 nls_utf8 xhci_pci ehci_pci ohci_pci usb_storage uas \
-         sd_mod sr_mod ahci nvme mmc_block sdhci_pci virtio_pci virtio_blk virtio_scsi; do modprobe -q $m; done
+         sd_mod sr_mod ahci nvme mmc_block sdhci_pci virtio_pci virtio_blk virtio_scsi simpledrm; do modprobe -q $m; done
 
+# a stick can hold Nival for PCs and for arm64 side by side: only take the one for this kind of processor
+fits() { [ -f /run/nival/iso/nival/system.sfs ] && [ "$(cat /run/nival/iso/nival/arch 2>/dev/null || echo x86_64)" = "$(uname -m)" ]; }
 # the Nival stick or DVD itself (written straight to it)
 direct() {
     for d in /dev/sr* /dev/sd* /dev/nvme*n* /dev/mmcblk* /dev/vd*; do
         [ -b "$d" ] && mount -r "$d" /run/nival/iso 2>/dev/null || continue
-        [ -f /run/nival/iso/nival/system.sfs ] && { found=$d; return 0; }
+        fits && { found=$d; return 0; }
         umount /run/nival/iso
     done
     return 1
@@ -24,7 +26,7 @@ in_iso_file() {
         mount -r "$d" /run/nival/host 2>/dev/null || mount -t ntfs3 -r "$d" /run/nival/host 2>/dev/null || continue
         for f in /run/nival/host/*[Nn]ival*.iso /run/nival/host/*/*[Nn]ival*.iso /run/nival/host/*.iso /run/nival/host/*/*.iso; do
             [ -f "$f" ] && mount -o ro,loop "$f" /run/nival/iso 2>/dev/null || continue
-            [ -f /run/nival/iso/nival/system.sfs ] && { found="$f"; return 0; }
+            fits && { found="$f"; return 0; }
             umount /run/nival/iso
         done
         umount /run/nival/host

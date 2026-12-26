@@ -1,0 +1,17 @@
+#!/bin/sh
+# Raspberry Pi: copies the kernel and start files from /boot to the start partition the Pi's own firmware reads.
+# Runs by itself after every software change (as an apk hook) and from the installer.
+case ${1:-} in pre-commit) exit 0 ;; esac
+P=/boot/efi
+[ -e /boot/vmlinuz-rpi ] && [ -s /boot/initramfs-rpi ] && [ -e "$P/config.txt" -o "${1:-}" = install ] || exit 0
+mountpoint -q "$P" || { echo "nival-pi-boot: $P is not mounted" >&2; exit 1; }
+# each file is written next to the old one and swapped in, so a power cut leaves a Pi that still starts
+put() { cmp -s "$1" "$2" || { cp "$1" "$2.new" && mv -f "$2.new" "$2"; } || { rm -f "$2.new"; echo "nival-pi-boot: could not write $2" >&2; exit 1; }; }
+mkdir -p "$P/overlays"
+for f in /boot/overlays/*; do [ -f "$f" ] && put "$f" "$P/overlays/${f##*/}"; done
+for f in /boot/*.dtb /boot/start*.elf /boot/fixup*.dat /boot/bootcode.bin /boot/initramfs-rpi /boot/vmlinuz-rpi /boot/config.txt; do [ -f "$f" ] && put "$f" "$P/${f##*/}"; done
+[ -e "$P/usercfg.txt" ] || cp /etc/nival/pi-usercfg.txt "$P/usercfg.txt"
+if [ ! -e "$P/cmdline.txt" ]; then
+    echo "root=$(awk '$2 == "/" && $1 !~ /^#/ { print $1 }' /etc/fstab) modules=sd-mod,usb-storage,ext4,nvme quiet console=tty1 rootfstype=ext4 preempt=full" > "$P/cmdline.txt"
+fi
+sync -f "$P" 2>/dev/null || sync
