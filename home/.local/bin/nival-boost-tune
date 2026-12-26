@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Auto-tune for Nival Boost, for every processor and graphics card: tries what this PC's own hardware offers and keeps only what
+is measurably faster. More MHz or watts are never taken for granted: at a power or heat limit they can make a PC slower.
+Prints progress, one line each. Closing its input cancels it; everything is put back to normal first."""
+import glob, hashlib, json, os, re, statistics, subprocess, sys, threading, time
+
+HOME = os.path.expanduser("~")
+HELPER = "/usr/local/bin/nival-boost"
+
+
+def helper(*args):
+    try:
+        r = subprocess.run(["doas", "-n", HELPER, *args], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", str(error)
+    return r.returncode, r.stdout, r.stderr.strip()
+
+
+BURN = HOME + "/.local/bin/nival-burn"
+
+
+class TooHot(RuntimeError):
+    pass
+
+
+def cpu_temperature():
+    """Hottest processor reading in C, or None."""
+    found = []
+    for zone in glob.glob("/sys/class/thermal/thermal_zone*"):
+        try:
+            if open(zone + "/type").read().strip() in ("x86_pkg_temp", "TCPU", "cpu-thermal"):
+                found.append(int(open(zone + "/temp").read()) / 1000)
+        except (OSError, ValueError):
+            pass
+    for hw in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(hw + "/name").read().strip() in ("coretemp", "k10temp", "zenpower"):
+                found += [int(open(p).read()) / 1000 for p in glob.glob(hw + "/temp*_input")]
+        except (OSError, ValueError):
+            pass
+    return max(found) if found else None
+
+
+def full_load(seconds, stop, limit, heat=cpu_temperature, program=BURN):
+    """Heavy vector maths on every thread (as wide as this processor can). Watched: killed if it stays too hot."""
+    job = subprocess.Popen([program, str(max(1, round(seconds)))], stdout=subprocess.PIPE, text=True)
+    hot = 0
+    try:
+        while job.poll() is None:
+            now = heat()
+            if stop.is_set():
+                raise RuntimeError("cancelled")
+            # a momentary spike is normal; stop when it stays there, or at once if far past
+            hot = hot + 1 if now is None or now >= limit else 0
+            if hot >= 4 or (now is not None and now >= limit + 8):
+                raise TooHot("the processor reached %s under full load"
+                             % ("an unknown temperature" if now is None else "%d °C" % now))
+            time.sleep(0.5)
+        return float(job.stdout.read())
+    finally:
+        if job.poll() is None:
+            job.kill()
+        job.wait()
+
+
+def benchmark(seconds, stop):
+    """How much work all processor threads get through, in MB hashed per second."""
+    block, done, end = os.urandom(1 << 20), [], time.monotonic() + seconds
+
+    def work():
+        n = 0
+        while time.monotonic() < end and not stop.is_set():
+            hashlib.sha256(block).digest()          # releases the lock, so threads really run side by side
+            n += 1
+        done.append(n)
+    start = time.monotonic()
+    workers = [threading.Thread(target=work) for _ in range(os.cpu_count() or 1)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    return sum(done) / (time.monotonic() - start)
+
+
+def verdict(results, stock):
+    """results: [(watts, speed, temp, drawn W or None)], lowest limit first.
+    Returns (row to use, or None to leave the PC alone, why)."""
+    drawn = max((r[3] for r in results if r[3]), default=None)
+    if drawn is not None and drawn < results[0][0] * 0.85:
+        return None, ("Nothing to tune: under full test load the processor drew only %g W, less than even the lowest "
+                      "limit (%d W). The power limit is not what holds it back. Left at normal." % (drawn, results[0][0]))
+    # more power can never really be slower: if it looks that way, something else was using the processor
+    if any(low[1] > high[1] * 1.07 for i, low in enumerate(results) for high in results[i + 1:]):
+        return None, "The results were uneven (something else was busy), so nothing was changed. Close apps and try again."
+    base = next((r for r in results if r[0] == stock), None)
+    if base is None:
+        return None, "The test stopped before reaching the normal setting, so nothing was changed."
+    top = max(r[1] for r in results)
+    if top >= base[1] * 1.05:
+        best = min((r for r in results if r[1] >= top * 0.95), key=lambda r: r[0])
+        # a higher limit can only help if the processor was actually using up the normal one
+        if best[0] > stock and base[3] and base[3] < stock * 0.85:
+            return None, ("Speeds differed, but at the normal setting the processor drew only %g W of the %d W "
+                          "allowed, so the power limit is not the reason. Nothing was changed." % (base[3], stock))
+        return best, "%d%% faster than normal." % round((best[1] / base[1] - 1) * 100)
+    for r in results:          # no faster: is there a lower limit that loses nothing and really draws less?
+        if r[0] < stock and r[1] >= base[1] * 0.97 and r[3] and base[3] and r[3] <= base[3] * 0.9:
+            return r, "Same speed as normal with less power."
+    return None, "The power limit made no real difference. Left at normal."
+
+
+class AutoTune:
+    """Tries several power limits, measures each, keeps the most efficient one."""
+
+    def __init__(self, knobs, limit, say, stop, run=None, bench=None, warm=None, measure=15, cool=True):
+        self.knobs, self.limit, self.say, self.stop = knobs, limit, say, stop
+        if bench is None:           # the heavy test when it is installed, else the light one
+            bench = (lambda s, e: full_load(s, e, limit)) if os.access(BURN, os.X_OK) else benchmark
+        # big processors take longer to settle at a power limit
+        warm = warm if warm is not None else 15 if knobs.get("pl1", {}).get("stock", 0) <= 28 else 30
+        self.run, self.bench, self.warm, self.measure, self.cool = run or helper, bench, warm, measure, cool
+
+    def wait_to_cool(self):
+        """So every step starts from about the same temperature."""
+        end = time.monotonic() + 30
+        while self.cool and time.monotonic() < end and not self.stop.is_set():
+            now = cpu_temperature()
+            if now is None or now <= self.limit - 25:
+                break
+            time.sleep(1)
+
+    def set(self, key, value):
+        code, _o, error = self.run("set", key, str(value))
+        if code:
+            raise RuntimeError(error or "the helper failed")
+
+    def status(self):
+        code, out, error = self.run("status")
+        if code:
+            raise RuntimeError(error or "the helper did not answer")
+        return json.loads(out)
+
+    def steps(self):
+        k = self.knobs["pl1"]
+        low, high, n = max(k["min"], k["stock"] * 3 // 4), k["max"], 5
+        return sorted({low + (high - low) * i // (n - 1) for i in range(n)} | {k["stock"]})
+
+    def measure_part(self, parts):
+        """One measurement, reading the power half way through, while the processor is still busy."""
+        seconds, seen = self.measure / 3, {}
+
+        def look():
+            time.sleep(seconds / 2)
+            try:
+                seen.update(self.status())
+            except (RuntimeError, ValueError):
+                pass
+        reader = threading.Thread(target=look)
+        reader.start()
+        parts.append(self.bench(seconds, self.stop))
+        reader.join()
+        return seen
+
+    def limits(self, watts, burst):
+        k = self.knobs["pl2"]
+        self.set("pl2", max(k["min"], min(k["max"], burst)))
+        self.set("pl1", watts)
+
+    def go(self):
+        results = []
+        self.run("preset", "normal")
+        try:
+            steps = self.steps()
+            for n, watts in enumerate(steps):
+                self.say("Step %d of %d: trying %d W…" % (n + 1, len(steps), watts))
+                self.limits(watts, watts)
+                if "mode" in self.knobs:        # otherwise "save power" holds the speed down and hides the limit
+                    self.set("mode", 2)
+                self.wait_to_cool()
+                try:
+                    self.bench(self.warm, self.stop)
+                    parts, drawn = [], []
+                    for _ in range(3):              # the middle of three short measurements ignores a passing hiccup
+                        s = self.measure_part(parts)
+                        if s.get("info", {}).get("watts") is not None:
+                            drawn.append(s["info"]["watts"])
+                except TooHot as error:
+                    if not results:
+                        raise TooHot("%s. Heat, not the power limit, is what holds this PC back: clean the vents "
+                                     "and keep it on a hard surface" % error)
+                    break                       # judge the steps that did finish
+                speed = sorted(parts)[1]
+                if self.stop.is_set():
+                    raise RuntimeError("cancelled")
+                if s["message"]:
+                    raise RuntimeError(s["message"])
+                temp = None if s["temp"] is None else round(s["temp"])
+                results.append((watts, speed, temp, max(drawn) if drawn else None))
+                if s["temp"] is None or s["temp"] >= self.limit - 3:
+                    break                   # going higher would only hit the heat limit
+            best, why = verdict(results, self.knobs["pl1"]["stock"])
+            self.run("preset", "normal")
+            if best:
+                self.limits(best[0], max(best[0], self.knobs["pl2"]["stock"]))
+            return results, best, why
+        except Exception:
+            self.run("preset", "normal")        # never leave a half-finished experiment switched on
+            raise
+
+
+APPLE = HOME + "/.local/bin/nival-apple"
+SURE = 1.01                 # less than 1 % could be chance, and is not worth more heat
+
+
+def gpu_speed(stop):
+    """FPS of the 3D test on the card games use. Works the same on Intel, AMD and NVIDIA."""
+    job = subprocess.Popen([APPLE, "--test", "--exact"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    end = time.monotonic() + 60
+    while job.poll() is None:
+        if stop.is_set() or time.monotonic() > end:
+            os.killpg(job.pid, 15)
+            job.wait()
+            raise RuntimeError("cancelled" if stop.is_set() else "the 3D test did not finish")
+        time.sleep(0.2)
+    fps = [float(x) for x in re.findall(r"([\d.]+) FPS", job.stdout.read())]
+    if job.returncode or not fps or min(fps) < 0.5:
+        raise RuntimeError("the 3D test does not run on this card")
+    return statistics.geometric_mean(fps)
+
+
+def series(knobs, base):
+    """A slider and its brothers for further cards: gpupower, gpupower_2..."""
+    return [k for k in knobs if k == base or (k.startswith(base + "_") and k[len(base) + 1:].isdigit())]
+
+
+def cpu_trials(knobs):
+    """What to try on the processor, one setting after the other: [(key, value, words for people)]. Only sliders this PC has."""
+    out = []
+    def add(key, value, text):
+        k = knobs.get(key)
+        if k and k["min"] <= value <= k["max"] and value != k["value"]:
+            out.append((key, value, text))
+    for key, text in (("profile", "the laptop's strongest power mode"), ("turbo", "turbo on"), ("mode", "speed preference: performance")):
+        if key in knobs:
+            add(key, knobs[key]["max"], text)
+    for key in ("fw_ppt_pl1_spl", "fw_ppt_pl2_sppt", "fw_ppt_pl3_fppt", "fw_ppt_fppt", "ryzenpower"):
+        if key in knobs:
+            k = knobs[key]
+            for value in sorted({(k["stock"] + k["max"] + 1) // 2, k["max"]}):
+                add(key, value, "%s %d W" % (k["label"].lower(), value))
+    return out
+
+
+def gpu_trials(knobs):
+    """The same for graphics. Next to a separate card the built-in chip is left alone: it would only take heat and watts away."""
+    separate = any(k["group"] == "gpu" and "built-in" not in k["label"] for k in knobs.values())
+    out = []
+    def add(base, pick, text):
+        for key in series(knobs, base):
+            k = knobs[key]
+            if separate and "built-in" in k["label"]:
+                continue
+            for value in pick(k):
+                if k["min"] <= value <= k["max"] and value != k["value"]:
+                    out.append((key, value, text % value if "%" in text else text))
+    top = lambda k: [k["max"]]
+    for key in ("fw_nv_tgp", "fw_dgpu_tgp", "fw_nv_dynamic_boost", "gpupower", "nvpower"):
+        add(key, top, "graphics power %d W")
+    add("gpulevel", top, "graphics level: high")
+    add("gpumax", top, "highest graphics clock %d MHz")
+    add("gpumin", lambda k: [(k["min"] + k["max"]) // 2, k["max"]], "lowest graphics clock %d MHz")
+    # NVIDIA's own offset, in small steps; it is forgotten at a restart, so a step that is too much cannot stick
+    add("nvcore", lambda k: [50, 100, 150], "graphics core +%d MHz")
+    return out
+
+
+class Compare:
+    """Now against new, turn about, so a PC that slowly warms up cannot fool the result. Keeps a setting only if it wins every time."""
+
+    def __init__(self, run, speed, say, stop, rest=lambda: None, rounds=3):
+        self.run, self.speed, self.say, self.stop, self.rest, self.rounds = run, speed, say, stop, rest, rounds
+
+    def set(self, key, value):
+        code, _o, error = self.run("set", key, str(value))
+        if code:
+            raise RuntimeError(error or "the helper failed")
+
+    def message(self):
+        code, out, _e = self.run("status")
+        return json.loads(out).get("message", "") if not code else "the helper did not answer"
+
+    def go(self, knobs, trials, what):
+        kept, notes, gave_up = {}, [], set()
+        now = {k: v["value"] for k, v in knobs.items()}
+        for n, (key, value, text) in enumerate(trials):
+            if key in gave_up:
+                continue
+            old, ratios = now[key], []
+            self.say("%s, %d of %d: %s…" % (what, n + 1, len(trials), text))
+            try:
+                for turn in range(self.rounds + 2):
+                    if turn >= self.rounds and (statistics.median(ratios) >= 1.03 or min(ratios) <= 1):
+                        break                    # clear already; small gains have to prove themselves twice more
+                    pair = {}
+                    for side in ((old, value) if turn % 2 == 0 else (value, old)):
+                        self.set(key, side)
+                        self.rest()
+                        pair[side] = self.speed()
+                        if self.stop.is_set():
+                            raise RuntimeError("cancelled")
+                        why = self.message()
+                        if why:
+                            raise TooHot(why)
+                    ratios.append(pair[value] / pair[old])
+                    if ratios[-1] < 0.99 or (turn and statistics.median(ratios) < 1.005):
+                        break                    # clearly no gain: do not waste time
+            except TooHot as error:              # this one is too much for this PC; the helper has already let go
+                self.run("preset", "normal")
+                for k, v in kept.items():
+                    self.set(k, v)
+                gave_up.add(key)
+                notes.append("%s: no, %s" % (text, error))
+                continue
+            gain = statistics.median(ratios)
+            if len(ratios) >= self.rounds and gain >= SURE and min(ratios) > 1:
+                now[key] = kept[key] = value
+                notes.append("→ %s: %+.0f%%, kept" % (text, (gain - 1) * 100))
+            else:
+                self.set(key, old)
+                gave_up.add(key)                 # if a small step does not help, a bigger one of the same will not either
+                notes.append("%s: no real gain" % text)
+        return kept, notes
+
+
+def say(text):
+    try:
+        print(text.replace("\\", "\\\\").replace("\n", "\\n"), flush=True)
+    except OSError:
+        pass            # the window is gone; finish cleaning up
+
+
+def tune(run, say, stop, cpu=None, gpu=gpu_speed, old=AutoTune):
+    run("preset", "normal")
+    code, out, error = run("status")
+    if code:
+        raise RuntimeError(error or "the helper did not answer")
+    s = json.loads(out)
+    knobs, limit, text, kept = s["knobs"], s["limit"], [], {}
+
+    def rest():                                  # every turn starts about equally warm
+        end = time.monotonic() + (12 if cpu is None else 0)
+        while time.monotonic() < end and not stop.is_set() and (cpu_temperature() or 0) > limit - 25:
+            time.sleep(0.5)
+    if "pl1" in knobs and "pl2" in knobs:        # Intel: finds the best watts, also lower ones
+        results, best, why = old(knobs, limit, say, stop).go()
+        text += ["%s %d W limit:  score %d,  drew %s W,  %s °C" %
+                 ("→" if r == best else "   ", r[0], round(r[1] / 1000), "?" if r[3] is None else "%g" % r[3], r[2]) for r in results]
+        text.append(("Set to %d W. " % best[0] if best else "") + why)
+        if best:
+            kept = {"pl1": best[0], "pl2": max(best[0], knobs["pl2"]["stock"])}
+    else:
+        def work():
+            return cpu() if cpu else full_load(5, stop, limit) if os.access(BURN, os.X_OK) else benchmark(5, stop)
+        found, notes = Compare(run, work, say, stop, rest).go(knobs, cpu_trials(knobs), "Processor")
+        kept.update(found)
+        text += notes or ["Processor: already at its best, nothing left to try."]
+    trials = gpu_trials(knobs)
+    if trials:
+        try:
+            gpu(stop)                            # once for nothing: wakes the card and fills its caches
+            found, notes = Compare(run, lambda: gpu(stop), say, stop).go(knobs, trials, "Graphics")
+            kept.update(found)
+            text += notes
+        except RuntimeError as error:
+            if stop.is_set():
+                raise
+            text.append("Graphics: left as it was, %s." % error)
+    else:
+        text.append("Graphics: this card offers nothing to adjust.")
+    run("preset", "normal")                      # only the winners stay on
+    for key, value in sorted(kept.items(), key=lambda x: x[0] == "pl1"):
+        run("set", key, str(value))
+    text.append("\nEverything marked → is on until the next restart." if kept else "\nThis PC is already as fast as it gets. Left at normal.")
+    return kept, "\n".join(text)
+
+
+def main():
+    stop = threading.Event()
+    threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
+    try:
+        say(tune(helper, say, stop)[1])
+    except Exception as error:
+        helper("preset", "normal")
+        say("Auto-tune stopped: %s. Everything is back to normal." % error)
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

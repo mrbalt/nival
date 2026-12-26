@@ -1,2 +1,2 @@
-SCHEDULER=scx_lavd
+SCHEDULER=off
 SCX_FLAGS=""

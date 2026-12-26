@@ -1,11 +1,15 @@
 #!/usr/bin/python3 -I
 """Nival Boost, root helper:  nival-boost status | preset quiet|normal|gaming|max | set NAME NUMBER | off
 
-Safety: never touches voltages or clock multipliers. CPU limits are worked out from each PC's own
+Works with: Intel and AMD processors; Intel (i915, xe), AMD and NVIDIA graphics, several cards at once; the maker's own
+power limits on ASUS, Lenovo and others (firmware-attributes); fans of HP, ASUS and ThinkPad laptops. A PC only gets the
+sliders its own hardware reports.
+
+Safety: never raises voltages. CPU limits are worked out from each PC's own
 firmware (at most: the burst limit held for good, and bursts 25% higher). Needs the charger or at least 30% battery, watches
-the temperature and puts everything back near the chip's critical point (85-90 C). Nothing survives a restart.
+the temperature and puts everything back near the critical point of the processor (85-90 C, 94-96 C on newer Ryzen) or of the graphics card. Nothing survives a restart.
 """
-import glob, json, os, signal, subprocess, sys, time
+import fcntl, glob, json, os, signal, subprocess, sys, threading, time
 
 SYS = "/sys"
 RUN = "/run/nival-boost"
@@ -13,7 +17,13 @@ if os.getuid() != 0:            # tests only: a pretend /sys, never for root
     SYS = os.environ.get("NIVAL_BOOST_SYS", SYS)
     RUN = os.environ.get("NIVAL_BOOST_RUN", RUN)
 STATE = RUN + "/state.json"
+FANS = os.path.dirname(RUN) + "/nival-fans"
 TOO_HOT = 90
+RYZENADJ = "/usr/lib/nival/bin/ryzenadj"
+# Ryzen laptops give no list of their limits, so only ones measured by hand are here:
+# board: (lowest, normal and highest watts on the charger, the same on the battery)
+RYZEN_BOARDS = {"8DD0": ((15, 38, 40), (15, 35, 35))}      # HP Victus 15-fb3xxx: 42 W already reaches 99 C
+PROC = "/proc" if os.getuid() == 0 else os.environ.get("NIVAL_BOOST_PROC", "/proc")
 
 
 def read(path):
@@ -24,6 +34,17 @@ def read(path):
         return None
 
 
+def current(path):
+    """Like read; of a list such as "default [performance] powersave" only the chosen word."""
+    text = read(path)
+    return text.split("[", 1)[1].split("]", 1)[0] if text and "[" in text and "]" in text else text
+
+
+def number(path):
+    text = read(path)
+    return int(text) if text and text.lstrip("-").isdigit() else None
+
+
 def write(path, value):
     try:
         with open(path, "w") as f:
@@ -31,6 +52,14 @@ def write(path, value):
         return True
     except OSError:
         return False
+
+
+def lock():
+    """One change at a time: otherwise the watchdog can write its older copy over a new choice."""
+    os.makedirs(RUN, exist_ok=True)
+    held = open(RUN + "/lock", "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    return held                      # let go when closed
 
 
 def load():
@@ -46,15 +75,18 @@ def save(state):
     with open(STATE + ".new", "w") as f:
         json.dump(state, f)
     os.replace(STATE + ".new", STATE)
+    write(RUN + "/held", "\n".join(state["saved"]) + "\n")       # nival-powerd leaves these alone
 
 
 def set_saved(state, path, value):
     """Change a setting, remembering what it was before the first change."""
-    old = read(path)
+    old = current(path)
     if old is None:
         return False
     state["saved"].setdefault(path, old)
     state.setdefault("wrote", {})[path] = str(value)
+    if old == str(value):            # already so: do not bother the firmware every few seconds
+        return True
     return write(path, value)
 
 
@@ -64,7 +96,7 @@ def rebase(state):
     if state.get("ac", charger) != charger:
         for path in list(state["saved"]):
             now = read(path)
-            if ("/powercap/" in path or "/cpufreq/" in path) and now not in (None, state.get("wrote", {}).get(path)):
+            if ("/powercap/" in path or "/cpufreq/" in path or "platform_profile" in path) and now not in (None, state.get("wrote", {}).get(path)):
                 state["saved"][path] = now
     state["ac"] = charger
 
@@ -75,7 +107,7 @@ def restore(state, match):
 
 
 def original(state, path):
-    return state["saved"].get(path) or read(path)
+    return state["saved"].get(path) or current(path)
 
 
 def temperature():
@@ -97,15 +129,55 @@ def too_hot():
     for hw in glob.glob(SYS + "/class/hwmon/hwmon*"):
         if read(hw + "/name") in ("coretemp", "k10temp", "zenpower"):        # the processor's, not the SSD's
             crit += [int(v) // 1000 for v in (read(p) for p in glob.glob(hw + "/temp*_crit")) if v and v.isdigit()]
-    return max(85, min(90, min(crit) - 8)) if crit else TOO_HOT
+    if crit:
+        return max(85, min(90, min(crit) - 8))
+    cpu = dict(l.split(":", 1) for l in (read(PROC + "/cpuinfo") or "").split("\n\n")[0].replace("\t", "").splitlines() if ":" in l)
+    try:
+        family, model = int(cpu["cpu family"]), int(cpu["model"])
+    except (KeyError, ValueError):
+        return TOO_HOT
+    if family == 25 and 0x40 <= model <= 0x4f:      # Ryzen 6000 / 7035 laptops: the chip slows itself at 95 C
+        return 94
+    # Zen 4 (family 25) and Zen 5 (26): the chip slows itself at 95-100 C
+    return 96 if family == 26 or (family == 25 and model >= 0x60) else TOO_HOT
 
 
-def on_charger():
+def ask_charger():
     supplies = glob.glob(SYS + "/class/power_supply/*")
     mains = [read(s + "/online") for s in supplies if read(s + "/type") == "Mains"]
     if mains:
         return "1" in mains
     return not any(read(s + "/type") == "Battery" for s in supplies)       # a desktop
+
+
+def on_charger():
+    """Asking the laptop's battery chip takes 50 ms, so one answer serves for a second."""
+    if time.monotonic() - on_charger.at > 1:
+        on_charger.answer, on_charger.at = ask_charger(), time.monotonic()
+    return on_charger.answer
+
+
+on_charger.at = -9
+
+
+def remembered(name, ask):
+    """Things that cannot change while the PC is on (names, memory speed): asked once, then kept."""
+    keep = RUN + "/names.json"
+    try:
+        with open(keep) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    if name not in known:
+        known[name] = ask()
+        try:
+            os.makedirs(RUN, exist_ok=True)
+            with open("%s.%d" % (keep, os.getpid()), "w") as f:
+                json.dump(known, f)
+            os.replace("%s.%d" % (keep, os.getpid()), keep)
+        except OSError:
+            pass
+    return known[name]
 
 
 def power_ok():
@@ -130,10 +202,180 @@ def cpu_dirs():
     return glob.glob(SYS + "/devices/system/cpu/cpu[0-9]*/cpufreq")
 
 
+def clock_files(card):
+    """Intel core clock files: (lowest, highest, slowest possible, fastest possible). Two drivers, two places."""
+    xe = card + "/device/tile0/gt0/freq0/"
+    for f in ([card + "/gt_%s_freq_mhz" % n for n in ("min", "max", "RPn", "RP0")], [xe + n for n in ("min_freq", "max_freq", "rpn_freq", "rp0_freq")]):
+        if number(f[0]) and number(f[3]):
+            return f
+    return None
+
+
+def built_in(card):
+    """Is this chip part of the processor?"""
+    dev = os.path.realpath(card + "/device")
+    if os.path.basename(dev).startswith("0000:00:"):
+        return True
+    return any(read(v) == "0x1022" for v in glob.glob(dev.rsplit(".", 1)[0] + ".*/vendor"))
+
+
 def gpu_cards():
-    """Graphics cards Nival can tune: Intel and AMD."""
-    return [c for c in glob.glob(SYS + "/class/drm/card[0-9]")
-            if read(c + "/gt_RP0_freq_mhz") or read(c + "/device/power_dpm_force_performance_level")]
+    """Graphics cards tuned through files: Intel and AMD. Separate cards first."""
+    cards = [c for c in sorted(glob.glob(SYS + "/class/drm/card[0-9]")) if clock_files(c) or read(c + "/device/power_dpm_force_performance_level")]
+    return sorted(cards, key=built_in)
+
+
+def suffix(n):
+    return "_%d" % (n + 1) if n else ""
+
+
+# ---------------------------------------------------------------- NVIDIA
+# The driver is only reachable through NVIDIA's own library, made for glibc: a second copy of this program loads it.
+NVLIB = "/usr/lib/nival/nvidia/libnvidia-ml.so.1"
+NVCORE, NVMEM = 200, 1000           # most we ever add, MHz; the driver itself would allow far more
+NVHEAT = 87                         # C, if the card does not say
+
+
+def nv_call(what, wish=None):
+    """what: "get" or "set". Returns a dictionary, or None."""
+    fake = os.environ.get("NIVAL_BOOST_NV") if os.getuid() != 0 else None      # tests only
+    if not fake and not (os.path.exists(NVLIB) and os.path.isdir("/proc/driver/nvidia")):
+        return None
+    env = {"LD_PRELOAD": "/lib/libgcompat.so.0", "LD_LIBRARY_PATH": os.path.dirname(NVLIB), "NIVAL_NVML": "1", "PATH": "/usr/bin:/bin"}
+    try:
+        r = subprocess.run([fake or os.path.abspath(__file__), "nvml", what, json.dumps(wish or {})], env=env, capture_output=True, text=True, timeout=10)
+        return json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def nvml(what, wish):
+    """Runs inside that second copy."""
+    import ctypes as C
+    n = C.CDLL(NVLIB)
+    card = C.c_void_p()
+    if n.nvmlInit_v2() or n.nvmlDeviceGetHandleByIndex_v2(0, C.byref(card)):
+        return None
+
+    class Offset(C.Structure):
+        _fields_ = [(k, C.c_uint) for k in ("version", "type", "pstate")] + [(k, C.c_int) for k in ("mhz", "low", "high")]
+
+    def offset(kind, value=None):
+        o = Offset(C.sizeof(Offset) | 1 << 24, kind, 0, value or 0, 0, 0)
+        try:
+            bad = n.nvmlDeviceGetClockOffsets(card, C.byref(o)) if value is None else n.nvmlDeviceSetClockOffsets(card, C.byref(o))
+        except AttributeError:      # driver older than 555
+            return None
+        return None if bad else [o.mhz, o.low, o.high]
+
+    def ask(name, *a):
+        v = C.c_uint()
+        try:
+            return None if getattr(n, name)(card, *a, C.byref(v)) else v.value
+        except AttributeError:
+            return None
+    if what == "set":
+        failed = []
+        for key, kind, most in (("core", 0, NVCORE), ("mem", 2, NVMEM)):
+            if key in wish:
+                span = offset(kind)
+                if not span or offset(kind, max(span[1], 0, min(span[2], most, int(wish[key])))) is None:
+                    failed.append(key)
+        if "top" in wish:
+            if n.nvmlDeviceSetGpuLockedClocks(card, 0, int(wish["top"])) if wish["top"] else n.nvmlDeviceResetGpuLockedClocks(card):
+                failed.append("top")
+        if "watts" in wish:
+            low, high = C.c_uint(), C.c_uint()
+            if n.nvmlDeviceGetPowerManagementLimitConstraints(card, C.byref(low), C.byref(high)) or \
+                    n.nvmlDeviceSetPowerManagementLimit(card, C.c_uint(max(low.value, min(high.value, int(wish["watts"]) * 1000)))):
+                failed.append("watts")
+        n.nvmlShutdown()
+        return {"failed": failed}
+    name = C.create_string_buffer(96)
+    n.nvmlDeviceGetName(card, name, 96)
+    low, high = C.c_uint(), C.c_uint()
+    limit = ask("nvmlDeviceGetPowerManagementLimit")
+    if limit is not None and n.nvmlDeviceGetPowerManagementLimitConstraints(card, C.byref(low), C.byref(high)):
+        limit = None
+    got = {"name": name.value.decode(), "core": offset(0), "mem": offset(2), "top": ask("nvmlDeviceGetMaxClockInfo", 0),
+           "watts": [limit // 1000, low.value // 1000, high.value // 1000, (ask("nvmlDeviceGetPowerManagementDefaultLimit") or limit) // 1000] if limit else None,
+           "temp": ask("nvmlDeviceGetTemperature", 0), "slow": ask("nvmlDeviceGetTemperatureThreshold", 1), "mhz": ask("nvmlDeviceGetClockInfo", 0),
+           "draw": ask("nvmlDeviceGetPowerUsage")}
+    n.nvmlShutdown()
+    return got
+
+
+def nv_used():
+    """Is something using the card? Asking the driver itself would keep it awake."""
+    return (number(SYS + "/module/nvidia/refcnt") or 0) > 2
+
+
+def nvidia(live=False):
+    """What the card can do; read once and kept, and again only while the card is in use anyway."""
+    if not os.path.isdir(SYS + "/module/nvidia"):
+        return None
+    keep = RUN + "/nvidia.json"
+    try:
+        with open(keep) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = None
+    if known and not (live and nv_used()):
+        return dict(known, temp=None, mhz=None, draw=None)
+    now = nv_call("get")
+    if now and not known:
+        try:
+            os.makedirs(RUN, exist_ok=True)
+            with open(keep, "w") as f:
+                json.dump(now, f)
+        except OSError:
+            pass
+    return now or known
+
+
+def apply_nvidia(state):
+    """Overclock through the driver. It forgets when the card falls asleep, so repeat it when a game wakes it."""
+    names = {"nvcore": "core", "nvmem": "mem", "nvtop": "top", "nvpower": "watts"}
+    want = {names[k]: v for k, v in state["values"].items() if k in names}
+    done = state.get("nv") or {}
+    if not want and not done:
+        return
+    if not os.path.isdir(SYS + "/module/nvidia"):
+        state.pop("nv", None)
+        return
+    used = nv_used()
+    if want == done.get("set") and (not used or (done.get("used") and 0 <= time.time() - done["at"] < 30)):
+        done["used"] = used
+        return
+    send = dict(want)
+    for key in done.get("set", {}):                 # no longer wanted: back to how it came
+        if key not in want:
+            send[key] = ((nvidia() or {}).get("watts") or [0] * 4)[3] if key == "watts" else 0
+    answer = nv_call("set", send)
+    if answer is None or answer["failed"]:
+        state["message"] = "The NVIDIA card did not accept: " + ", ".join(
+            {"core": "core clock", "mem": "memory clock", "top": "highest clock", "watts": "power limit"}[k] for k in (answer or {"failed": list(send)})["failed"])
+    if want:
+        state["nv"] = {"set": want, "used": used, "at": time.time()}
+    else:
+        state.pop("nv", None)
+
+
+def gpu_danger(state):
+    """Too hot a graphics card, checked while it is overclocked."""
+    for card in gpu_cards():
+        for hw in glob.glob(card + "/device/hwmon/hwmon*"):
+            now, most = number(hw + "/temp1_input"), number(hw + "/temp1_crit")
+            if now and now // 1000 >= min((most or 100000) // 1000 - 5, 95):
+                return "the graphics chip reached %d C" % (now // 1000)
+    if any(k in state["values"] for k in ("nvcore", "nvmem", "nvpower")) and nv_used():
+        seen = state.get("nvheat", {})
+        if not 0 <= time.time() - seen.get("at", 0) < 9:
+            card = nvidia(live=True) or {}
+            seen = state["nvheat"] = {"at": time.time(), "temp": card.get("temp"), "most": min(NVHEAT, (card.get("slow") or 99) - 4)}
+        if seen["temp"] and seen["temp"] >= seen["most"]:
+            return "the NVIDIA card reached %d C" % seen["temp"]
+    return ""
 
 
 def usb_disks():
@@ -157,9 +399,24 @@ def knobs(state):
         if 0 < long <= short:          # on the charger many PCs set both the same
             knob("pl1", "cpu", "Sustained power", max(3, long // 2), short, long, "W", [(lim[0], 1_000_000)])
             knob("pl2", "cpu", "Burst power", long, short * 5 // 4, short, "W", [(lim[1], 1_000_000)])
+            # some laptops keep a second copy of these limits, and the lower one wins
+            twin = lim[0].replace("intel-rapl:0", "intel-rapl-mmio:0")
+            if "pl1" in found and read(twin):
+                found["pl1"]["files"].append((twin, 1_000_000))
+                found["pl2"]["files"].append((lim[1].replace("intel-rapl:0", "intel-rapl-mmio:0"), 1_000_000))
+    ryzen = RYZEN_BOARDS.get(read(SYS + "/class/dmi/id/board_name"))
+    if ryzen and os.path.exists(RYZENADJ) and read(SYS + "/firmware/acpi/platform_profile"):
+        low, stock, high = ryzen[0 if on_charger() else 1]
+        knob("ryzenpower", "cpu", "Processor power", low, high, stock, "W", [])
     pref = [d + "/energy_performance_preference" for d in cpu_dirs() if read(d + "/energy_performance_preference")]
     governor = [d + "/scaling_governor" for d in cpu_dirs() if read(d + "/scaling_governor")]
-    words = ["balance_power", "balance_performance", "performance"] if pref else ["powersave", "schedutil", "performance"]
+    words = ["balance_power", "balance_performance", "performance"]
+    if not pref:                    # older processors: the middle one has had several names
+        have = (read(governor[0].replace("scaling_governor", "scaling_available_governors")) or "").split() if governor else []
+        middle = next((w for w in ("schedutil", "ondemand", "conservative") if w in have), "schedutil")
+        words = ["powersave", middle, "performance"]
+        if have and not set(words) <= set(have):
+            governor = []
     mode = pref or governor
     if mode:
         now = original(state, mode[0])
@@ -170,41 +427,99 @@ def knobs(state):
     pct = original(state, pstate + "/max_perf_pct")
     if pct:
         knob("cpupct", "cpu", "Highest CPU speed", 30, 100, int(pct), "%", [(pstate + "/max_perf_pct", 1)], raises=False)
+    else:
+        tops = [d + "/scaling_max_freq" for d in cpu_dirs() if number(d + "/cpuinfo_max_freq")]
+        if tops:
+            least, most = (max(number(os.path.dirname(t) + n) or 0 for t in tops) // 1000 for n in ("/cpuinfo_min_freq", "/cpuinfo_max_freq"))
+            now = max(int(original(state, t) or 0) for t in tops) // 1000
+            knob("cpumax", "cpu", "Highest CPU speed", max(least, most // 4), most, min(now, most), "MHz", [(t, 1000) for t in tops], raises=False)
     off = original(state, pstate + "/no_turbo")
     boost = SYS + "/devices/system/cpu/cpufreq/boost"
     if off is not None:
         knob("turbo", "cpu", "Turbo", 0, 1, 1 - int(off), "", [(pstate + "/no_turbo", "invert")], names=["Off", "On"])
     elif original(state, boost) is not None:
         knob("turbo", "cpu", "Turbo", 0, 1, int(original(state, boost)), "", [(boost, 1)], names=["Off", "On"])
-    for card in gpu_cards():
-        if read(card + "/gt_RP0_freq_mhz"):
-            low, high = int(read(card + "/gt_RPn_freq_mhz") or 100), int(read(card + "/gt_RP0_freq_mhz"))
-            for key, label, name, raises in (("gpumin", "Core clock: lowest", "gt_min_freq_mhz", True),
-                                             ("gpumax", "Core clock: highest", "gt_max_freq_mhz", False)):
-                now = original(state, card + "/" + name)
+    # gaming laptops: the maker's own power modes, which set the fans and the power limits of CPU and graphics
+    path = SYS + "/firmware/acpi/platform_profile"
+    known = (read(path + "_choices") or "").split()
+    order = [w for w in ("low-power", "cool", "quiet", "balanced", "balanced-performance", "performance") if w in known]
+    now = original(state, path)
+    if len(order) > 1 and now in order:
+        knob("profile", "cpu", "Laptop power mode", 0, len(order) - 1, order.index(now), "", [(path, order)],
+             names=[w.replace("-", " ").capitalize() for w in order])
+    # fan curves of the nival-fans service (HP Victus board 8DD0)
+    curves, path = ["quiet", "balanced", "cool", "full"], FANS + "/curve"
+    now = original(state, path)
+    if now in curves and read(FANS + "/status"):
+        knob("fans", "cpu", "Fans", 0, 3, curves.index(now), "", [(path, curves)], raises=False,
+             names=["Quiet", "Balanced", "Cool", "Full speed"])
+    # limits the maker offers through the firmware (ASUS, Lenovo Legion...), with the maker's own lowest and highest
+    for name, group, label, unit in (("ppt_pl1_spl", "cpu", "Sustained power (maker)", "W"), ("ppt_pl2_sppt", "cpu", "Burst power (maker)", "W"),
+                                     ("ppt_pl3_fppt", "cpu", "Peak power (maker)", "W"), ("ppt_fppt", "cpu", "Peak power (maker)", "W"),
+                                     ("nv_dynamic_boost", "gpu", "NVIDIA extra power (maker)", "W"), ("nv_tgp", "gpu", "NVIDIA power (maker)", "W"),
+                                     ("dgpu_tgp", "gpu", "Graphics card power (maker)", "W")):
+        for a in glob.glob(SYS + "/class/firmware-attributes/*/attributes/" + name)[:1]:
+            least, most, now = number(a + "/min_value"), number(a + "/max_value"), original(state, a + "/current_value")
+            if least is not None and most is not None and now and now.isdigit():
+                knob("fw_" + name, group, label, least, most, max(least, min(most, int(now))), unit, [(a + "/current_value", 1)])
+    # HP, ASUS and ThinkPad: automatic fans, or full speed. Slower than automatic is not offered: that could overheat the PC.
+    for hw in glob.glob(SYS + "/class/hwmon/hwmon*"):
+        if "fans" not in found and read(hw + "/name") in ("hp", "asus", "thinkpad") and read(hw + "/pwm1_enable") in ("0", "2") \
+                and os.stat(hw + "/pwm1_enable").st_mode & 0o200:
+            knob("fans", "cpu", "Fans", 0, 1, 0, "", [(hw + "/pwm1_enable", ["2", "0"])], raises=False, names=["Automatic", "Full speed"])
+            break
+    cards = gpu_cards()
+    several = len(cards) + os.path.isdir(SYS + "/module/nvidia") > 1
+    for n, card in enumerate(cards):
+        end, dev = suffix(n), card + "/device"
+        who = "" if not several else {"0x8086": "Intel", "0x1002": "Radeon"}.get(read(dev + "/vendor"), "Card") + (" built-in: " if built_in(card) else ": ")
+        clocks = clock_files(card)
+        if clocks:
+            low, high = number(clocks[2]) or 100, number(clocks[3])
+            for key, label, path, raises in (("gpumin", "Core clock: lowest", clocks[0], True), ("gpumax", "Core clock: highest", clocks[1], False)):
+                now = original(state, path)
                 if now:
-                    knob(key, "gpu", label, low, high, int(now), "MHz", [(card + "/" + name, 1)], raises)
+                    knob(key + end, "gpu", who + label, low, high, int(now), "MHz", [(path, 1)], raises)
         else:
-            path = card + "/device/power_dpm_force_performance_level"
+            path = dev + "/power_dpm_force_performance_level"
             words = ["low", "auto", "high"]
             now = original(state, path)
-            knob("gpulevel", "gpu", "Performance level", 0, 2, words.index(now) if now in words else 1, "",
+            knob("gpulevel" + end, "gpu", who + "Performance level", 0, 2, words.index(now) if now in words else 1, "",
                  [(path, words)], names=["Low", "Automatic", "High"])
-            for hw in glob.glob(card + "/device/hwmon/hwmon*"):
-                cap, least, most = original(state, hw + "/power1_cap"), read(hw + "/power1_cap_min"), read(hw + "/power1_cap_max")
-                if cap and most:
-                    knob("gpupower", "gpu", "Card power limit", int(least or cap) // 1_000_000, int(most) // 1_000_000,
-                         int(cap) // 1_000_000, "W", [(hw + "/power1_cap", 1_000_000)])
-    for card in gpu_cards():
+        for hw in glob.glob(dev + "/hwmon/hwmon*"):
+            cap, least, most = original(state, hw + "/power1_cap"), number(hw + "/power1_cap_min"), number(hw + "/power1_cap_max")
+            if cap and most:
+                knob("gpupower" + end, "gpu", who + "Card power limit", (least or int(cap)) // 1_000_000, most // 1_000_000,
+                     int(cap) // 1_000_000, "W", [(hw + "/power1_cap", 1_000_000)])
+            cap, most = original(state, hw + "/power1_max"), number(hw + "/power1_rated_max")          # Intel Arc
+            if cap and most and int(cap) > 0:
+                knob("gpupower" + end, "gpu", who + "Card power limit", most // 2_000_000, max(most, int(cap)) // 1_000_000,
+                     int(cap) // 1_000_000, "W", [(hw + "/power1_max", 1_000_000)])
         table = od_table(card)
-        saved = state.get("od", {}).get(card + "/device/pp_od_clk_voltage", {}).get("stock", {})
+        saved = state.get("od", {}).get(dev + "/pp_od_clk_voltage", {}).get("stock", {})
         for key, letter, label in (("coreclock", "s", "Core clock"), ("memclock", "m", "Memory clock")):
             if letter in table:
                 now, low, high = table[letter]
-                knob(key, "gpu", label, low, high, saved.get(letter, now), "MHz", [])
+                knob(key + end, "gpu", who + label, low, high, saved.get(letter, now), "MHz", [])
         if "v" in table:
             now, low, high = table["v"]
-            knob("undervolt", "gpu", "Undervolt", low, high, saved.get("v", now), "mV less", [], raises=False)
+            knob("undervolt" + end, "gpu", who + "Undervolt", low, high, saved.get("v", now), "mV less", [], raises=False)
+    nv = nvidia()
+    if nv:
+        if nv.get("core"):
+            knob("nvcore", "gpu", "NVIDIA: core overclock", 0, min(NVCORE, nv["core"][2]), 0, "MHz more", [])
+        if nv.get("mem"):
+            knob("nvmem", "gpu", "NVIDIA: memory overclock", 0, min(NVMEM, nv["mem"][2]), 0, "MHz more", [])
+        if nv.get("watts"):
+            knob("nvpower", "gpu", "NVIDIA: power limit", nv["watts"][1], nv["watts"][2], nv["watts"][3], "W", [])
+        if nv.get("top"):
+            knob("nvtop", "gpu", "NVIDIA: highest core clock", nv["top"] // 3, nv["top"], nv["top"], "MHz", [], raises=False)
+    path = SYS + "/module/pcie_aspm/parameters/policy"
+    if original(state, path) in ("default", "performance", "powersave", "powersupersave"):
+        words = ["powersave", "default", "performance"]
+        now = original(state, path)
+        knob("pcie", "usb", "Graphics and SSD link", 0, 2, words.index(now) if now in words else 0, "", [(path, words)],
+             raises=False, names=["Save power", "Normal", "Always awake"])
     disks = usb_disks()
     if disks:
         ahead = original(state, disks[0] + "/queue/read_ahead_kb")
@@ -248,11 +563,11 @@ def od_table(card):
 
 def apply_od(state):
     """Core and memory clocks on AMD go through one table: change it, then "c" commits; "r" resets."""
-    for card in gpu_cards():
+    for n, card in enumerate(gpu_cards()):
         path = card + "/device/pp_od_clk_voltage"
         table = od_table(card)
-        wanted = {letter: state["values"][key] for key, letter in (("coreclock", "s"), ("memclock", "m"), ("undervolt", "v"))
-                  if key in state["values"] and letter in table}
+        wanted = {letter: state["values"][key + suffix(n)] for key, letter in (("coreclock", "s"), ("memclock", "m"), ("undervolt", "v"))
+                  if key + suffix(n) in state["values"] and letter in table}
         done = state.setdefault("od", {})
         if wanted == done.get(path, {}).get("set") and all(table[k][0] == v for k, v in wanted.items()):
             continue
@@ -269,6 +584,26 @@ def apply_od(state):
             done.pop(path, None)
 
 
+def apply_ryzen(state, found):
+    """Ryzen power limit. The firmware sets its own again now and then, so repeat it; choosing the power mode again undoes it."""
+    done = state.get("ryzen")
+    if "ryzenpower" in state["values"] and "ryzenpower" in found:
+        k = found["ryzenpower"]
+        watts = max(k["min"], min(k["max"], state["values"]["ryzenpower"]))      # the battery allows less
+        profile = read(SYS + "/firmware/acpi/platform_profile")
+        if done and done["set"] == [watts, profile] and 0 <= time.time() - done["at"] < 12:
+            return
+        r = subprocess.run([RYZENADJ] + ["--%s-limit=%d" % (n, watts * 1000) for n in ("stapm", "fast", "slow", "skin-temp")],
+                           capture_output=True, text=True, timeout=10)
+        if r.stdout.count("Successfully") != 4:
+            state["message"] = "The processor did not accept the power limit"
+        state["ryzen"] = {"set": [watts, profile], "at": time.time()}
+    elif done:
+        path = SYS + "/firmware/acpi/platform_profile"
+        if write(path, read(path)):
+            state.pop("ryzen")
+
+
 def boosting(knob, value):
     return knob["raises"] and value > knob["stock"]
 
@@ -276,28 +611,53 @@ def boosting(knob, value):
 def preset_values(name, found):
     """What each preset button means on this particular PC."""
     want = {}
-    def put(key, pick):
-        if key in found:
+    separate = "nvcore" in found or "nvtop" in found or any(not built_in(c) for c in gpu_cards())
+    def put(base, pick):
+        for key in [k for k in found if k == base or (k.startswith(base + "_") and k[len(base) + 1:].isdigit())]:
             k = found[key]
+            # next to a separate card the built-in chip only takes heat and watts away
+            if separate and name in ("gaming", "max") and "built-in" in k["label"]:
+                continue
             want[key] = max(k["min"], min(k["max"], int(pick(k))))
+    curves = len(found.get("fans", {}).get("names") or []) == 4
+    if curves:
+        put("fans", lambda k: {"quiet": 0, "gaming": 2, "max": 3}.get(name, k["stock"]))
     if name == "quiet":
         put("pl1", lambda k: k["stock"] * 7 // 10)
         put("pl2", lambda k: k["stock"] * 8 // 10)
+        put("ryzenpower", lambda k: k["stock"] * 6 // 10)
         put("mode", lambda k: 0)
+        put("profile", lambda k: 0)
         put("gpumax", lambda k: (k["min"] + k["max"]) // 2)
         put("gpulevel", lambda k: 0)
+        put("nvtop", lambda k: k["max"] * 6 // 10)
+        put("pcie", lambda k: 0)
     elif name == "gaming":
         put("pl1", lambda k: (k["stock"] + k["max"]) // 2)
         put("mode", lambda k: 1)
+        put("profile", lambda k: k["max"])
         put("gpumin", lambda k: (k["min"] + k["max"]) // 2)
+        put("nvcore", lambda k: 75)
+        put("nvmem", lambda k: 300)
+        put("pcie", lambda k: 2)
+        for a in ("ppt_pl1_spl", "ppt_pl2_sppt", "nv_dynamic_boost"):
+            put("fw_" + a, lambda k: (k["stock"] + k["max"]) // 2)
     elif name == "max":
         put("pl1", lambda k: k["max"])
         put("pl2", lambda k: k["max"])
+        put("ryzenpower", lambda k: k["max"])
         put("mode", lambda k: 2)
+        put("profile", lambda k: k["max"])
         put("gpumin", lambda k: k["max"])
         put("gpumax", lambda k: k["max"])
         put("gpulevel", lambda k: 2)
         put("gpupower", lambda k: k["max"])
+        put("nvcore", lambda k: 150)
+        put("nvmem", lambda k: 600)
+        put("nvpower", lambda k: k["max"])
+        put("pcie", lambda k: 2)
+        for a in ("ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt", "ppt_fppt", "nv_dynamic_boost", "nv_tgp", "dgpu_tgp"):
+            put("fw_" + a, lambda k: k["max"])
     return want
 
 
@@ -311,11 +671,13 @@ def apply(state):
         for path, how in found[key]["files"]:
             desired[path] = how[value] if isinstance(how, list) else 1 - value if how == "invert" else value * how
     apply_od(state)
+    apply_nvidia(state)
     restore(state, lambda p: p not in desired)
     # a lowest speed cannot pass the highest one, so write the highest first, and again at the end
-    order = sorted(desired, key=lambda p: not p.endswith("gt_max_freq_mhz"))
-    for path in order + [p for p in order if p.endswith("gt_max_freq_mhz")]:
+    order = sorted(desired, key=lambda p: not p.endswith(("gt_max_freq_mhz", "/max_freq")))
+    for path in order + [p for p in order if p.endswith(("gt_max_freq_mhz", "/max_freq"))]:
         set_saved(state, path, desired[path])
+    apply_ryzen(state, found)
 
 
 def danger():
@@ -346,7 +708,7 @@ def is_boosting(state):
 def check(state):
     """One watchdog round. Returns False when there is nothing left to watch."""
     rebase(state)
-    why = danger() if is_boosting(state) else ""
+    why = (danger() or gpu_danger(state)) if is_boosting(state) else ""
     if why:
         drop_boosts(state, "Boost switched off: " + why)
     else:
@@ -367,7 +729,7 @@ def watchdog():
         os.dup2(null, fd)
     write(RUN + "/pid", os.getpid())
 
-    def leave(*_):
+    def leave(*_):                  # may arrive in the middle of a round, which holds the lock: do not wait for it
         state = load()
         state["values"] = {}
         apply(state)
@@ -376,9 +738,10 @@ def watchdog():
     signal.signal(signal.SIGTERM, leave)
     while True:
         time.sleep(3)
-        state = load()
-        busy = check(state)
-        save(state)
+        with lock():
+            state = load()
+            busy = check(state)
+            save(state)
         if not busy:
             os._exit(0)
 
@@ -391,14 +754,17 @@ def gpu_list():
         driver = os.path.basename(os.path.realpath(card + "/device/driver"))
         name = ""
         if os.getuid() == 0:
-            r = subprocess.run(["/usr/bin/lspci", "-s", os.path.basename(dev)], capture_output=True, text=True)
-            name = r.stdout.split(": ", 1)[-1].strip()
-        mhz = read(card + "/gt_act_freq_mhz")
+            slot = os.path.basename(dev)
+            name = remembered(slot, lambda: subprocess.run(["/usr/bin/lspci", "-s", slot], capture_output=True, text=True).stdout.split(": ", 1)[-1].strip())
+        mhz = read(card + "/gt_act_freq_mhz") or read(card + "/device/tile0/gt0/freq0/act_freq")
         heat = None
+        nv = nvidia(live=True) if driver == "nvidia" else None
+        if nv:
+            name, mhz, heat = nv["name"], nv.get("mhz"), nv.get("temp")
         for path in glob.glob(card + "/device/hwmon/hwmon*/temp1_input"):
             heat = int(read(path) or 0) // 1000
         cards.append({"name": name or driver, "driver": driver, "vendor": read(card + "/device/vendor"),
-                      "mhz": int(mhz) if mhz else None, "temp": heat})
+                      "mhz": int(mhz) if mhz else None, "temp": heat, "watts": round(nv["draw"] / 1000) if nv and nv.get("draw") else None})
     return cards
 
 
@@ -417,25 +783,39 @@ def information():
     speeds = [int(read(d + "/scaling_cur_freq") or 0) for d in cpu_dirs()]
     memory = dict(l.split(":", 1) for l in (read("/proc/meminfo") or "").splitlines() if ":" in l)
     gb = lambda k: round(int(memory.get(k, "0 kB").split()[0]) / 1048576, 1)
-    watts = None
-    meter = SYS + "/class/powercap/intel-rapl:0/energy_uj"
-    first = read(meter)
-    if first:
-        time.sleep(0.25)
-        second = read(meter)
-        if second and int(second) >= int(first):
-            watts = round((int(second) - int(first)) / 250000, 1)
-    ramspeed = ""
-    for tool in ("/usr/sbin/dmidecode",):
-        if os.getuid() == 0 and os.path.exists(tool):
-            out = subprocess.run([tool, "-t", "memory"], capture_output=True, text=True).stdout
-            seen = [l.split(":", 1)[1].strip() for l in out.splitlines() if "Configured Memory Speed" in l and "Unknown" not in l]
-            ramspeed = seen[0] if seen else ""
-    fans = [int(v) for v in (read(p) for p in glob.glob(SYS + "/class/hwmon/hwmon*/fan*_input")) if v]
+    # the slow questions (power meter, fans, NVIDIA card) all at the same time
+    answers = {}
+
+    def meter():
+        path = SYS + "/class/powercap/intel-rapl:0/energy_uj"
+        first, start = read(path), time.monotonic()
+        if first:
+            time.sleep(0.2)
+            second = read(path)
+            if second and int(second) >= int(first):
+                answers["watts"] = round((int(second) - int(first)) / 1e6 / (time.monotonic() - start), 1)
+
+    def fan_speeds():
+        answers["fans"] = [int(v) for v in (read(p) for p in glob.glob(SYS + "/class/hwmon/hwmon*/fan*_input")) if v]
+
+    def cards():
+        answers["gpus"] = gpu_list()
+    jobs = [threading.Thread(target=job) for job in (meter, fan_speeds, cards)]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join()
+    watts, fans = answers.get("watts"), answers.get("fans", [])
+
+    def memory_speed():
+        out = subprocess.run(["/usr/sbin/dmidecode", "-t", "memory"], capture_output=True, text=True).stdout
+        seen = [l.split(":", 1)[1].strip() for l in out.splitlines() if "Configured Memory Speed" in l and "Unknown" not in l]
+        return seen[0] if seen else ""
+    ramspeed = remembered("ram", memory_speed) if os.getuid() == 0 and os.path.exists("/usr/sbin/dmidecode") else ""
     battery = next((read(p) for p in glob.glob(SYS + "/class/power_supply/BAT*/capacity")), None)
     return {"cpu": model, "threads": len(speeds), "mhz": max(speeds) // 1000 if speeds else None, "watts": watts,
             "ram": [gb("MemTotal"), gb("MemAvailable")], "ramspeed": ramspeed, "fans": fans,
-            "battery": int(battery) if battery else None, "gpus": gpu_list(), "firmware": firmware_limits()}
+            "battery": int(battery) if battery else None, "gpus": answers.get("gpus", []), "firmware": firmware_limits()}
 
 
 def report(state):
@@ -446,10 +826,16 @@ def report(state):
 
 
 def main(args):
-    state = load()
-    if args == ["status"]:
-        print(json.dumps(report(state)))
+    if args[:1] == ["nvml"]:
+        if os.environ.get("NIVAL_NVML") != "1" or len(args) != 3:       # only this program itself asks for it
+            return 64
+        print(json.dumps(nvml(args[1], json.loads(args[2]))))
         return 0
+    if args == ["status"]:
+        print(json.dumps(report(load())))
+        return 0
+    held = lock()
+    state = load()
     rebase(state)
     found = knobs(state)
     if args[:1] == ["preset"] and args[1:] and args[1] in ("quiet", "normal", "gaming", "max") and len(args) == 2:
@@ -479,6 +865,7 @@ def main(args):
     state.update(values=values, preset=preset, message="")
     apply(state)
     save(state)
+    held.close()                     # before the watchdog starts, or it would inherit the lock
     if state["values"]:
         watchdog()
     return 0

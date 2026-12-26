@@ -1,0 +1,1 @@
+rc_ulimit="-Hn 524288"   # Nival: big games open more than 4096 files

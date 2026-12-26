@@ -1,0 +1,131 @@
+#!/bin/sh
+# Upscaling for any game. Steam launch options:   ~/upscale %command%        sharper: ~/upscale 77 %command%   faster: ~/upscale 50 %command%
+# The number is how much of the screen's size the game draws (default 67 %); the graphics card sharpens it up to full size (AMD's FSR, which runs on every brand).
+# ~/upscale auto %command%   measures the game first, and upscales from the next start on only if the graphics card is too slow for the screen.
+#   Its answers are in ~/.local/share/nival-upscale/<game number>: "on" or "no". Delete that file to measure again.
+G=${UPSCALE_GAMESCOPE:-/usr/lib/extensions/vulkan/gamescope/bin/gamescope}
+auto=; [ "$1" = auto ] && { auto=1; shift; }
+p=67; case "$1" in [3-9][0-9]) p=$1; shift ;; esac
+[ $# -gt 0 ] || { echo "usage: ~/upscale [30-99] %command%"; exit 1; }
+[ -x "$G" ] || { echo "upscale: gamescope is missing, starting the game normally"; exec "$@"; }
+# this screen: width height refresh rate
+set_screen() { W=${1:-1920}; H=${2:-1080}; R=${3:-60}; }
+set_screen $(python3 -I -c '
+import ctypes as C
+X=C.CDLL("libX11.so.6");X.XOpenDisplay.restype=C.c_void_p;d=C.c_void_p(X.XOpenDisplay(None));s=X.XDefaultScreen(d);r=0;w=X.XDisplayWidth(d,s);h=X.XDisplayHeight(d,s)
+class M(C.Structure): _fields_=[("name",C.c_ulong),("primary",C.c_int),("auto",C.c_int),("n",C.c_int),("x",C.c_int),("y",C.c_int),("w",C.c_int),("h",C.c_int),("mw",C.c_int),("mh",C.c_int),("o",C.c_void_p)]
+try:
+    Q=C.CDLL("libXrandr.so.2");X.XDefaultRootWindow.restype=C.c_ulong;root=C.c_ulong(X.XDefaultRootWindow(d));n=C.c_int();Q.XRRGetMonitors.restype=C.POINTER(M)
+    m=Q.XRRGetMonitors(d,root,1,C.byref(n));b=[m[i] for i in range(n.value)]
+    if b: b=([q for q in b if q.primary] or b)[0];w,h=b.w,b.h
+    Q.XRRGetScreenInfo.restype=C.c_void_p;Q.XRRConfigCurrentRate.restype=C.c_short;r=Q.XRRConfigCurrentRate(C.c_void_p(Q.XRRGetScreenInfo(d,root)))
+except Exception: pass
+print(w,h,r if r>20 else 60)' 2>/dev/null)
+# the card games run on: the separate one if there are two chips (same rules as Nival's "game")
+SYS=${NIVAL_GAME_SYS:-/sys}
+separate() {
+    case ${1##*/} in 0000:00:*) return 1 ;; esac                               # built into the processor or chipset
+    read -r vendor < "$1/vendor"; read -r id < "$1/device"
+    case $vendor in
+        0x10de) [ $((id)) -ge $((0x1e00)) ] ;;                                 # older ones crawl on the open driver
+        0x8086) return 0 ;;
+        0x1002) for f in "${1%.*}".*/vendor; do                                # a Ryzen's own graphics share their
+                    read -r v < "$f"; [ "$v" = 0x1022 ] && return 1             # slot with other parts of the processor
+                done; return 0 ;;
+        *) return 1 ;;
+    esac
+}
+chips=0 pci= gpu= card= driver=
+for d in "$SYS"/class/drm/card[0-9]*/device; do
+    [ -r "$d/vendor" ] || continue
+    chips=$((chips + 1)); q=$(readlink -f "$d"); read -r a < "$d/vendor"; read -r b < "$d/device"
+    [ -n "$gpu" ] || gpu=${a#0x}:${b#0x}
+    separate "$q" || continue
+    if [ -z "$pci" ] || [ "$(cat "$q/boot_vga" 2>/dev/null)" = 1 ]; then
+        pci=${q##*/} gpu=${a#0x}:${b#0x}; driver=$(basename "$(readlink "$q/driver")")
+    fi
+done
+if [ "$driver" = nvidia ]; then
+    unset DRI_PRIME; export __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia
+    card="--prefer-vk-device $gpu"
+elif [ -n "$pci" ] && [ $chips -gt 1 ]; then
+    [ -n "$DRI_PRIME" ] || export DRI_PRIME="pci-$(echo "$pci" | tr ':.' '__')"
+    card="--prefer-vk-device $gpu"
+fi
+auto() { # returns 0 to upscale; otherwise starts the game itself, measuring in the background
+    id=${SteamAppId:-$SteamGameId}; case "$id" in ''|0|*[!0-9]*) exec "$@" ;; esac
+    D=$HOME/.local/share/nival-upscale; L=$D/log/$id; mkdir -p "$L" || exec "$@"
+    K="$gpu ${W}x$H@$R"                      # another card or screen: measure again
+    case "$(cat "$D/$id" 2>/dev/null)" in "on $K") return 0 ;; "no $K") exec "$@" ;; esac
+    # slow = the graphics card is at its limit (90 % busy) and the game stays under 80 % of the screen's rate (or 115), 40 % of the time.
+    # some cards do not tell how busy they are (always 0): then a processor with time to spare means the card is the slow part
+    for f in "$L"/*.csv; do case $f in *_summary.csv|*'*.csv') ;; *) cat "$f" ;; esac; done | awk -F, -v hz="$R" '
+        BEGIN { t = 0.8 * hz; if (t > 115) t = 115 }
+        $1 == "fps" { for (i = 1; i <= NF; i++) { if ($i == "gpu_load") g = i; if ($i == "cpu_load") c = i }; next }
+        g && $1 + 0 > 0 && NF >= g { n++; if ($g + 0 > 0) told++
+            if ($1 + 0 < t) { if ($g + 0 >= 90) slow++; if (c && $c + 0 < 50) idle++ } }
+        END { if (n && told < 0.1 * n) slow = idle; exit !(n >= 60 && slow >= 0.4 * n) }'
+    if [ $? = 0 ]; then
+        # The card maker's own upscaler looks better, but only the game itself can use it. If it has one: say so and measure
+        # once more. Still slow after that: upscale from here, so nobody has to change anything.
+        own=; case $gpu in
+            10de:*) [ "$driver" = nvidia ] && own="DLSS nvngx_dlss.dll" ;;
+            1002:*) own="FSR amd_fidelityfx*.dll ffx_fsr[23]*.dll" ;;
+            8086:*) own="XeSS libxess.dll" ;;
+        esac
+        if [ -n "$own" ] && [ -n "$STEAM_COMPAT_INSTALL_PATH" ] && [ "$(cat "$D/$id" 2>/dev/null)" != "told $K" ]; then
+            set -f; for f in ${own#* }; do
+                [ -n "$(find "$STEAM_COMPAT_INSTALL_PATH" -iname "$f" 2>/dev/null | head -n 1)" ] || continue
+                set +f; echo "told $K" > "$D/$id"; rm -f "$L"/*.csv
+                notify-send -a Nival "This game can run faster" "It has ${own%% *}: turn that on in its graphics settings. Otherwise Nival upscales it next time." 2>/dev/null &
+                slow=told; break
+            done; set +f
+        fi
+    [ "$slow" = told ] || {
+        echo "on $K" > "$D/$id"; rm -f "$L"/*.csv
+        notify-send -a Nival "Upscaling is on for this game" "It ran below your screen's speed last time." 2>/dev/null &
+        return 0
+    }
+    fi
+    rm -f "$L"/*.csv                         # only the last time counts
+    # one line a second for 2.5 minutes, once the menus are likely over
+    see=; [ "$MANGOHUD" = 1 ] || see=alpha=0,background_alpha=0,        # no counter for those who did not ask for one
+    export MANGOHUD=1 MANGOHUD_CONFIG="read_cfg,${see}output_folder=$L,autostart_log=${UPSCALE_WAIT:-60},log_interval=1000,log_duration=${UPSCALE_TIME:-150}"
+    exec "$@"
+}
+[ -n "$auto" ] && auto "$@"
+# small screens keep more of their picture
+[ $p = 67 ] && [ "$W" -lt 1600 ] && p=77
+if [ $p = 67 ]; then w=$((W * 2 / 3)); h=$((H * 2 / 3)); else w=$((W * p / 200 * 2)); h=$((H * p / 200 * 2)); fi
+# NVIDIA's driver and gamescope's own game layer do not get along (it crashes), so that layer stays off
+[ "$driver" = nvidia ] && export ENABLE_GAMESCOPE_WSI=0 DISABLE_GAMESCOPE_WSI=1
+echo "upscale: game ${w}x$h -> screen ${W}x$H at $R Hz on ${gpu:-the only card}"
+[ -n "$UPSCALE_TEST" ] && exec timeout "$UPSCALE_TEST" "$G" -w $w -h $h -W $W -H $H -r $R -F fsr --sharpness 4 -f $card -- "$@"
+# Runs next to the game. Steam puts games in a box of their own, and Flatpak gives that box the normal screen again, so the game would
+# wait forever behind a black one. So: tell it again inside the box, and if the upscaling screen cannot be reached from there, say so.
+export UPSCALE_FAILED="${XDG_RUNTIME_DIR:-/tmp}/nival-upscale.failed.$$"; rm -f "$UPSCALE_FAILED"
+# the FPS counter belongs to the game: without this the upscaler draws a second one on top of it
+export UPSCALE_HUD=${MANGOHUD-}
+inside='[ -n "$UPSCALE_HUD" ] && export MANGOHUD="$UPSCALE_HUD"; box=; n=$#; while [ $n -gt 0 ]; do a=$1; shift; n=$((n - 1)); set -- "$@" "$a"
+    case $a in *_v2-entry-point*|*SteamLinuxRuntime*/run*) box=1 ;; --) [ "$box" = 1 ] && { box=2; set -- "$@" sh -c "$UPSCALE_BOX" "$DISPLAY" ; } ;; esac; done; exec "$@"'
+export UPSCALE_BOX='python3 -I -c "
+import socket,sys
+n=sys.argv[1].split(chr(58))[-1].split(chr(46))[0]
+for a in (chr(0)+\"/tmp/.X11-unix/X\"+n,\"/tmp/.X11-unix/X\"+n):
+    try: socket.socket(socket.AF_UNIX).connect(a); sys.exit(0)
+    except OSError: pass
+sys.exit(3)" "$0"; [ $? = 3 ] && { : > "$UPSCALE_FAILED"; exit 1; }
+DISPLAY=$0 exec "$@"'
+began=$(date +%s)
+env -u MANGOHUD "$G" -w $w -h $h -W $W -H $H -r $R -F fsr --sharpness 4 -f $card -- sh -c "$inside" sh "$@" & g=$!
+trap 'kill $g 2>/dev/null; wait $g; exit 143' TERM INT HUP
+wait $g; code=$?
+# not every card and driver can do this: if it falls over right away, the game starts without it, now and next time
+if [ -e "$UPSCALE_FAILED" ] || { [ $code != 0 ] && [ $(($(date +%s) - began)) -lt 10 ]; }; then
+    rm -f "$UPSCALE_FAILED"
+    echo "upscale: did not work on this card, starting the game normally"
+    [ -n "$auto" ] && echo "no $K" > "$D/$id"
+    unset ENABLE_GAMESCOPE_WSI DISABLE_GAMESCOPE_WSI; trap - TERM INT HUP
+    exec "$@"
+fi
+exit $code

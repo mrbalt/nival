@@ -1,0 +1,27 @@
+#!/bin/sh
+# Smart upscaling for Steam games, for everyone, with nothing to type.
+#   nival-steam COMMAND...   starts Steam; new games are set up first (Steam starts even if that fails)
+#   nival-steam --setup      nival-hotplug runs this at login and as soon as Steam is installed
+app=com.valvesoftware.Steam B=$HOME/.local/bin
+[ "$1" = --setup ] || { timeout 8 "$B/nival-steam-games" 2>/dev/null; exec "$@"; }
+E=; for d in "$HOME/.local/share/flatpak" /var/lib/flatpak; do
+    [ -z "$E" ] && [ -e "$d/exports/share/applications/$app.desktop" ] && E=$d/exports/share/applications/$app.desktop; done
+L=$HOME/.local/share/applications/$app.desktop
+if [ -z "$E" ]; then                         # Steam is gone: so is its button
+    [ -f "$L" ] && grep -q '^X-Nival-Steam=' "$L" && rm -f "$L"; exit 0
+fi
+mkdir -p "${L%/*}"
+if [ ! -f "$L" ]; then
+    sed -e "s#^Exec=#Exec=$B/nival-steam ionice -c 2 -n 7 #" -e 's/^\[Desktop Entry\]$/&\nX-Nival-Steam=1/' "$E" > "$L.new" && mv -f "$L.new" "$L"
+elif ! grep -q 'bin/nival-steam ' "$L"; then
+    cp "$L" "$L.before-nival"; sed -i "s#^Exec=#Exec=$B/nival-steam #" "$L"
+fi
+# the parts that measure and upscale, in the version this Steam needs
+v=$(flatpak info --show-runtime $app 2>/dev/null); v=${v##*/}; need=
+for p in MangoHud gamescope; do
+    flatpak info "org.freedesktop.Platform.VulkanLayer.$p//$v" >/dev/null 2>&1 || need="$need org.freedesktop.Platform.VulkanLayer.$p//$v"
+done
+[ -n "$v" ] && [ -n "$need" ] || exit 0
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null
+# shellcheck disable=SC2086
+exec nice -n 10 flatpak install --user -y --noninteractive flathub $need
