@@ -89,3 +89,9 @@ The arm64 ISO was tested in emulators (UEFI computer, Raspberry Pi 4). It has no
 This is a snapshot of a working system, not yet a from-scratch build. `iso/make-iso.sh` copies the
 machine it runs on and expects the layout of that machine (for example `~/nival-src`), so it needs
 adjusting before it builds from this repository. Images, fonts and compiled programs are not included.
+
+## License
+
+Nival's own code is under the [MIT License](LICENSE). Other people's work keeps its own license: `compositor/` is based on picom
+(MPL-2.0 and MIT, see `compositor/LICENSE.spdx`) and `malloc/` builds mimalloc (MIT, see `malloc/LICENSE`). The ISOs also contain
+Alpine Linux packages, the Linux kernel and NVIDIA's driver, each under its own license.
