@@ -24,9 +24,19 @@ SHARE = "/usr/share/nival"
 BG = "/usr/share/backgrounds/nival-login.png"
 SRC = "/run/nival/sfs"          # the read-only system image, mounted by the live boot
 TGT = "/mnt/nival-target"
-UEFI = os.path.isdir("/sys/firmware/efi")
+ARM = os.uname().machine == "aarch64"
+def _model():
+    try: return open("/proc/device-tree/model", errors="replace").read().strip("\0\n ")
+    except OSError: return ""
+# a Raspberry Pi reads its kernel straight from a FAT partition (its own firmware); other arm64 computers use UEFI
+PI = ARM and not os.path.isdir("/sys/firmware/efi") and "Raspberry Pi" in _model()
+UEFI = ARM or os.path.isdir("/sys/firmware/efi")          # both need the same small FAT partition
+GRUB, BOOTFILE, LOADERS = ("arm64-efi", "BOOTAA64.EFI", ("shimaa64.efi", "grubaa64.efi")) if ARM else ("x86_64-efi", "BOOTX64.EFI", ("shimx64.efi", "grubx64.efi"))
+OPTIMIZE = next((p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "../optimize/nival-optimize"), "/usr/lib/nival/bin/nival-optimize") if os.path.exists(p)), "")
 OPTS = "quiet rootfstype=ext4 preempt=full nowatchdog init_on_alloc=0"
 GB = 10**9
+RAM = int(open("/proc/meminfo").read().split()[1]) // 1024      # MB
+WEAK = RAM < 3000 or (os.cpu_count() or 1) <= 2
 MIN_ROOT = 12 * GB
 ESP_SIZE = 512 * 1024**2
 TYPES = {"gpt": {"efi": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "root": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
@@ -309,7 +319,7 @@ def other_systems(esp_dir):
     for d in sorted(glob.glob(f"{esp_dir}/EFI/*")):
         name = os.path.basename(d)
         if name.lower() in ("boot", "microsoft", "nival"): continue
-        for f in ("shimx64.efi", "grubx64.efi"):
+        for f in LOADERS:
             if os.path.exists(f"{d}/{f}"): res.append((name, f"/EFI/{name}/{f}")); break
     return res
 
@@ -399,13 +409,25 @@ def install(lay, opts, status):
         sh(f"mkdir -p {TGT}/etc/NetworkManager/system-connections && "
            f"cp -a /etc/NetworkManager/system-connections/. {TGT}/etc/NetworkManager/system-connections/")
 
+    # settings for this one PC; a USB drive can move, so it stays automatic. Nival works without them: never a reason to stop
+    if opts.get("tune") is not None and not lay.disk["external"] and OPTIMIZE:
+        status(0.91, "Fitting Nival to this PC…")
+        try: sh(f"sh {OPTIMIZE} apply --root {TGT} --disk {dev} --skip '{','.join(opts['tune'])}'")
+        except RuntimeError: notes.append("Some settings for this PC could not be made. Nival uses its automatic ones.")
+
     status(0.92, "Installing the boot menu…")
-    if UEFI:
+    if ARM:
+        # the image has a kernel for the Pi and one for all other arm64 computers: keep the one this computer starts
+        sh(f"chroot {TGT} apk del --no-network --commit-hooks=no " + ("linux-lts" if PI else "linux-rpi raspberrypi-bootloader"))
+    if PI:
+        sh(f"rm -f {TGT}/boot/efi/cmdline.txt; chroot {TGT} /usr/sbin/nival-pi-boot install")
+        sh(f"test -s {TGT}/boot/efi/vmlinuz-rpi && test -s {TGT}/boot/efi/initramfs-rpi && grep -q {ruuid} {TGT}/boot/efi/cmdline.txt")
+    elif UEFI:
         esp_dir = f"{TGT}/boot/efi"
         others = other_systems(esp_dir)
         # the fallback loader (EFI/BOOT) may belong to another system on a shared partition: don't overwrite it
-        fallback_free = efi["format"] or not os.path.exists(f"{esp_dir}/EFI/BOOT/BOOTX64.EFI")
-        base = f"chroot {TGT} grub-install --target=x86_64-efi --efi-directory=/boot/efi"
+        fallback_free = efi["format"] or not os.path.exists(f"{esp_dir}/EFI/BOOT/{BOOTFILE}")
+        base = f"chroot {TGT} grub-install --target={GRUB} --efi-directory=/boot/efi"
         if lay.disk["external"] and fallback_free:
             sh(f"{base} --removable --no-nvram")          # portable drive: boots on any PC, leaves this PC alone
         else:
@@ -495,7 +517,7 @@ class Installer(Gtk.Window):
         nav.pack_start(self.back, False, False, 0); nav.pack_end(self.next, False, False, 0)
         card.pack_end(nav, False, False, 0); overlay.add_overlay(card)
 
-        for name in ("welcome", "network", "region", "style", "disk", "mode", "parts", "options", "confirm", "work", "done"):
+        for name in ("welcome", "network", "region", "style", "disk", "mode", "parts", "options", "tune", "confirm", "work", "done"):
             self.stack.add_named(getattr(self, "p_" + name)(), name)
         self.page = next((a[7:] for a in sys.argv if TEST and a.startswith("--page=")), "welcome"); self.show_page()
 
@@ -512,7 +534,7 @@ class Installer(Gtk.Window):
         return b
 
     def order(self):
-        return ["welcome", "network", "region", "style", "disk", "mode"] + (["parts"] if self.mode == "manual" else []) + ["options", "confirm", "work", "done"]
+        return ["welcome", "network", "region", "style", "disk", "mode"] + (["parts"] if self.mode == "manual" else []) + ["options", "tune", "confirm", "work", "done"]
 
     def show_page(self):
         name = self.page; self.stack.set_visible_child_name(name); self.err.set_text("")
@@ -525,6 +547,7 @@ class Installer(Gtk.Window):
         elif name == "mode": self.mode_note.set_text(f"Drive: {self.disk['model']}  {human(self.disk['size'])}  ({self.disk['dev']})")
         elif name == "parts": self.fill_parts()
         elif name == "options": self.fill_options()
+        elif name == "tune": self.fill_tune()
         elif name == "confirm": self.fill_confirm()
 
     def go_back(self, *a):
@@ -561,7 +584,7 @@ class Installer(Gtk.Window):
     def p_welcome(self):
         b = self.frame("Install Nival", "Nival will be copied onto a drive in this PC, or onto a USB drive. "
                        "You choose the drive and how it is partitioned. Nothing is changed until you press Install on the last page.")
-        b.pack_start(label(f"This PC starts in {'UEFI' if UEFI else 'BIOS (legacy)'} mode. Nival will set itself up to match.", "sub"), False, False, 8)
+        b.pack_start(label(f"This is a {_model()}. Nival will set itself up to match." if PI else f"This PC starts in {'UEFI' if UEFI else 'BIOS (legacy)'} mode. Nival will set itself up to match.", "sub"), False, False, 8)
         return b
 
     # ---- internet and personal choices
@@ -634,7 +657,7 @@ class Installer(Gtk.Window):
         self.accent = self.row(g, 0, "Accent colour", combo(colours, "#000000"))
         self.hide = self.row(g, 1, "Dock", combo([("TRUE", "Hides until you need it"), ("FALSE", "Always showing")], "TRUE"))
         self.anim = self.row(g, 2, "Animations", combo([("Fast", "Fast"), ("Normal", "Normal")], "Fast"))
-        self.blur = self.row(g, 3, "Glass blur", combo([("4", "Light"), ("10", "Medium"), ("14", "Strong")], "10"))
+        self.blur = self.row(g, 3, "Glass blur", combo([("4", "Light"), ("10", "Medium"), ("14", "Strong")], "4" if WEAK else "10"))
         self.corner = self.row(g, 4, "Corners", combo([("12", "Slightly round"), ("28", "Round"), ("36", "Very round")], "28"))
         b.pack_start(label("Apps to add after the first login", "sub"), False, False, 4)
         ag = Gtk.Grid(column_spacing=24, row_spacing=6); b.pack_start(ag, False, False, 0); self.appboxes = []
@@ -804,7 +827,7 @@ class Installer(Gtk.Window):
         self.home = Gtk.CheckButton(label="Separate partition for personal files (/home)")
         self.home_note = label("Needs 40 GB or more. Your files then survive a reinstall of the system.", "sub")
         b.pack_start(self.home, False, False, 0); b.pack_start(self.home_note, False, False, 0)
-        self.swap = combo([(0, "none"), (2, "2 GB"), (4, "4 GB"), (8, "8 GB"), (16, "16 GB")], 0)
+        self.swap = combo([(0, "none"), (2, "2 GB"), (4, "4 GB"), (8, "8 GB"), (16, "16 GB")], 4 if RAM < 7000 else 0)      # little memory: some room for a big game
         self.wait = combo([(1, "1 second"), (2, "2 seconds"), (5, "5 seconds"), (10, "10 seconds")], 2)
         for text, w in (("Swap file (extra room when memory runs out):", self.swap), ("Boot menu waits:", self.wait)):
             row = Gtk.Box(spacing=8); row.pack_start(label(text), False, False, 0); row.pack_start(w, False, False, 0)
@@ -834,6 +857,43 @@ class Installer(Gtk.Window):
             self.shrink_note.set_text("It is too full to make room for Nival."); self.give.set_sensitive(False); return
         self.give.set_sensitive(True); self.give.set_range(13, most); self.give.set_value(min(most, max(13, most // 2)))
         self.shrink_note.set_text(f"Up to {most} GB can be taken. It keeps at least {human(smallest)}.")
+
+    # ---- settings that fit this PC (nival-optimize finds them)
+    def p_tune(self):
+        b = self.frame("Tuned for this PC", "Nival looked at your hardware. Untick anything you don't want.")
+        self.tunes, self.tuned = [], None
+        self.tpc = label("", "sub"); b.pack_start(self.tpc, False, False, 0)
+        self.tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); b.pack_start(scrolled(self.tbox, 230), True, True, 0)
+        b.pack_start(label("Set by itself at every start: power modes, screen speed, memory, game settings. Overclocking stays off; Nival Boost has it.", "sub"), False, False, 0)
+        return b
+
+    def fill_tune(self):
+        if self.tuned == self.disk["dev"]: return
+        self.tuned = self.disk["dev"]; self.tunes = []
+        for c in self.tbox.get_children(): c.destroy()
+        cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), _model() or "This PC")
+        self.tpc.set_text(f"{cpu}, {-(-RAM // 2048) * 2} GB memory, {self.disk['model']}")
+        if self.disk["external"]:
+            self.tbox.pack_start(label("This is a USB drive. It can move to another PC, so Nival fits itself to each one when it starts."), False, False, 8)
+            self.tbox.show_all(); return
+        wait = label("Measuring the drive…", "sub"); self.tbox.pack_start(wait, False, False, 8); self.tbox.show_all(); self.next.set_sensitive(False)
+        def work():
+            try: found = subprocess.run(["sh", OPTIMIZE, "plan", "--root", SRC if os.path.isdir(SRC) else "", "--disk", self.disk["dev"]], capture_output=True, text=True, timeout=40).stdout
+            except (OSError, subprocess.SubprocessError): found = ""
+            GLib.idle_add(self.show_tune, wait, found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_tune(self, wait, found):
+        wait.destroy()
+        for line in found.splitlines():
+            f = line.split("\t")
+            if len(f) != 3: continue
+            c = Gtk.CheckButton(label=f[1], active=True); c.item = f[0]; self.tunes.append(c)
+            why = label(f[2], "sub"); why.set_margin_start(28); why.set_margin_bottom(6)
+            self.tbox.pack_start(c, False, False, 0); self.tbox.pack_start(why, False, False, 0)
+        if not self.tunes: self.tbox.pack_start(label("Nothing to change: Nival's automatic settings already fit this PC."), False, False, 8)
+        self.tbox.show_all()
+        if self.page == "tune": self.next.set_sensitive(True)
 
     def p_confirm(self):
         b = self.frame("Check before installing", "")
@@ -870,7 +930,8 @@ class Installer(Gtk.Window):
 
     def start(self):
         self.busy = True
-        opts = {"swap": int(self.swap.get_active_id()), "wait": int(self.wait.get_active_id()), "choices": self.choices()}
+        opts = {"swap": int(self.swap.get_active_id()), "wait": int(self.wait.get_active_id()), "choices": self.choices(),
+                "tune": [c.item for c in self.tunes if not c.get_active()]}
         def work():
             try:
                 self.notes = install(self.lay, opts, self.status)

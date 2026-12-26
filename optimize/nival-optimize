@@ -1,0 +1,72 @@
+#!/bin/sh
+# nival-optimize: fits an installed Nival to the PC it is on. Setup runs it; by hand:
+#   nival-optimize                         what this PC has and what would be set
+#   doas nival-optimize apply              set all of it        apply --skip trim,wifi   leave some out
+#   doas nival-optimize undo               back to automatic
+# Setup adds:  --root DIR (the new system)  --disk sda (the drive it is on)
+# Most things need no setting: Nival looks at the PC at every start (power modes, disks, memory, screen, games). This is the rest.
+# "check" runs at every start: in another PC, or after a new graphics card or drive, everything goes back to automatic.
+# Never touches clocks, voltages, heat limits or security settings.
+S=${NIVAL_SYS:-/sys}; P=${NIVAL_PROC:-/proc}; ROOT=; DISK=; SKIP=; DO=${1:-show}; [ $# = 0 ] || shift
+while [ $# -gt 0 ]; do case $1 in --root) ROOT=${2%/}; shift ;; --disk) DISK=${2#/dev/}; shift ;; --skip) SKIP=$2; shift ;; *) echo "unknown: $1" >&2; exit 2 ;; esac; shift; done
+T=$ROOT/etc/nival/tuned; LV=$ROOT/etc/runlevels/default; ST=$ROOT/etc/nival-storage.conf; WI=$ROOT/etc/NetworkManager/conf.d/90-nival-wifi.conf
+get() { cat "$1" 2>/dev/null; true; }
+if [ -z "$DISK" ]; then
+    p=$(awk '$2 == "/" { print $1 }' $P/mounts | tail -1); p=$(readlink -f "$p"); p=${p#/dev/}
+    DISK=$(basename "$(readlink -f "$S/class/block/$p/..")"); [ -e "$S/block/$DISK" ] || DISK=$p
+fi
+D=$S/block/$DISK
+gpus() { for d in "$S"/bus/pci/devices/*; do case $(get "$d/class") in 0x03*) echo "$(get "$d/vendor"):$(get "$d/device")" ;; esac; done | sort | tr '\n' ' '; }
+cpu() { awk -F': ' '/^model name/ { print $2; exit }' $P/cpuinfo; }
+board() { b="$(get $S/class/dmi/id/sys_vendor) $(get $S/class/dmi/id/board_name)"; [ "$b" != " " ] && echo "$b" || get $P/device-tree/model | tr -d '\0'; }
+who() { echo "$(board)|$(cpu)|$(gpus)|$(get "$D/device/model" | sed 's/ *$//')"; }
+G=$(gpus)
+usb() { case $(readlink -f "$D") in */usb*) return 0 ;; esac; return 1; }          # moves from PC to PC: stays automatic
+battery() { for b in "$S"/class/power_supply/*; do [ "$(get "$b/type")" = Battery ] && [ "$(get "$b/scope")" != Device ] && return 0; done; return 1; }
+on() { [ -L "$LV/$1" ]; }
+speed() {                                                     # MB/s, 128 MB read past every cache
+    s=$(awk '{ print $1 }' /proc/uptime); dd if="/dev/$DISK" of=/dev/null bs=4M count=32 skip=64 iflag=direct 2>/dev/null || { echo 0; return; }
+    awk -v a="$s" '{ d = $1 - a; if (d < .01) d = .01; printf "%d", 128 / d }' /proc/uptime
+}
+# one line for each thing that fits this PC:  name <tab> what <tab> why
+plan() {
+    ! usb || return 0
+    case $DISK in mmcblk*) ;; *)
+        if [ "$(get "$D/queue/rotational")" = 1 ]; then printf 'disk\tSettings for a hard disk\tReads ahead more and saves in bigger groups, because a hard disk is slow at jumping around.\n'
+        elif [ -e "$D" ]; then
+            v=${NIVAL_SPEED:-$(speed)}; [ "$v" -lt 300 ] || printf 'disk\tSettings for a fast SSD\tMeasured %s MB/s. The speed test at every start is no longer needed.\n' "$v"
+        fi ;; esac
+    case "$G" in *0x10de:*) ;; *) { on nival-nvidia || on nival-gpumem || on nival-nvidia-boost; } && printf 'nvidia\tNo NVIDIA services\tThis PC has no NVIDIA graphics, so its three services do not need to start.\n' ;; esac
+    [ "$(get $S/class/dmi/id/board_name)" = 8DD0 ] || { on nival-fan-guard && printf 'fans\tNo HP Victus fan service\tIt is only for one laptop, and this is not it.\n'; }
+    battery || {
+        on tlp && printf 'battery\tNo battery saving service\tThis PC has no battery.\n'
+        { ls -d "$S"/class/net/*/wireless || ls -d "$S"/class/net/*/phy80211; } 2>/dev/null | grep -q . && printf 'wifi\tWi-Fi always at full power\tLower delay in games. Without a battery there is nothing to save.\n'; }
+    true
+}
+undo() {
+    [ -s "$T" ] || return 0
+    sed -n 's/^off //p' "$T" | while read -r s; do [ ! -e "$ROOT/etc/init.d/$s" ] || ln -sfn "/etc/init.d/$s" "$LV/$s"; done
+    grep -qx 'file storage' "$T" && rm -f "$ST"; grep -qx 'file wifi' "$T" && rm -f "$WI"; rm -f "$T"
+}
+off() { for s in "$@"; do if on "$s"; then rm -f "$LV/$s"; echo "off $s" >> "$T"; fi; done; }
+apply() {
+    undo; mkdir -p "${T%/*}"; L=$(plan); { echo "# written by nival-optimize; back to automatic: doas nival-optimize undo"; echo "pc $(who)"; } > "$T"
+    for i in $(echo "$L" | cut -f1); do
+        case ",$SKIP," in *,"$i",*) continue ;; esac
+        case $i in
+            disk) [ -e "$ST" ] || { [ "$(get "$D/queue/rotational")" = 1 ] && m=slow || m=fast; echo "MODE=$m   # nival-optimize" > "$ST"; echo "file storage" >> "$T"; } ;;
+            nvidia) off nival-nvidia nival-nvidia-boost nival-gpumem ;;
+            fans) off nival-fan-guard ;;
+            battery) off tlp ;;
+            wifi) [ -e "$WI" ] || { mkdir -p "${WI%/*}"; printf '# nival-optimize\n[connection]\nwifi.powersave=2\n' > "$WI"; echo "file wifi" >> "$T"; } ;;
+        esac; echo "did $i" >> "$T"
+    done; chmod 644 "$T"
+}
+case $DO in
+    show) echo "This PC: $(board), $(cpu)"; echo "Drive:   $DISK $(get "$D/device/model")"; ! usb || echo "  A USB drive can move to another PC, so Nival adapts at every start instead."; plan | awk -F'\t' '{ print "  " $2 ": " $3 }'
+          [ ! -s "$T" ] || { echo "Set now:"; sed -n 's/^did /  /p' "$T"; } ;;
+    plan) plan ;;
+    apply|undo) [ -w "$ROOT/etc" ] || { echo "Run it with doas."; exit 1; }; $DO; [ $DO = undo ] && echo "Back to automatic from the next start." || sed -n 's/^did /set: /p' "$T" ;;
+    check) [ -s "$T" ] || exit 0; [ "$(sed -n 's/^pc //p' "$T")" = "$(who)" ] || { undo; logger -t nival-optimize "different hardware: back to automatic" 2>/dev/null; echo "different hardware: back to automatic"; } ;;
+    *) sed -n '2,6p' "$0"; exit 2 ;;
+esac
