@@ -8,25 +8,26 @@ The ISO also starts a live session, so you can try it first.
 
 | | |
 |---|---|
-| ISO download | 2.1 GB |
-| Installed system | about 3.8 GB (before your own apps and files) |
+| ISO download | 2.0 GB (arm64: 1.8 GB) |
+| Installed system | about 3 GB (before your own apps and files) |
 | Memory at idle | about 450 MB |
 
 ## Games
 
 - GameMode puts the CPU at full speed while a game started with `game <command>` runs.
-- **Gaming scheduler:** the Nival kernel has BORE, and runs the LAVD sched-ext scheduler (`scx_lavd`) on top by default.
-  It aims to keep games smooth while other things are busy, such as a download. Change it in Settings > Performance:
-  LAVD, bpfland (smooth desktop under load) or plain BORE.
-  Measured on one Intel N200 laptop with a simulated 60 FPS game and 8 busy background tasks (two runs each):
-  late frames were 0-0.3% with LAVD, 34-41% with plain BORE and 40-52% with bpfland. With nothing else running,
-  none had late frames. Real games will differ.
+- **Scheduler:** the Nival kernel has BORE. The LAVD and bpfland sched-ext schedulers are included but off; choose one in
+  Settings > Performance.
+- **Right cores:** on processors with fast and slow cores, games are kept on the fast ones.
+- **Automatic upscaling (Steam):** a game that is too slow for the screen is drawn smaller and sharpened with FSR, on any brand of
+  card. If the game has its card's own upscaler (DLSS, FSR, XeSS), Nival says so first.
+- **Proton Experimental** is the default for Windows games. A version you pick for a game stays.
 - MangoHud shows FPS and frame times (also via `game <command>`).
 - A light desktop leaves more memory and CPU for the game.
 - Compressed swap in RAM (zram) and earlyoom help avoid freezes when memory runs out.
 - **Nival Boost** (below) raises power limits.
 
-No frame-rate gain has been benchmarked against other systems.
+Measured in one game (MECCHA CHAMELEON, menu, 1080p, highest settings) on one laptop with an RTX 4050: 97-98 FPS on Nival and
+102 FPS on CachyOS, with the slowest 1% equal at about 78 FPS. Tools for comparing systems are in `bench/`.
 
 ## Speed and memory
 
@@ -35,7 +36,9 @@ No frame-rate gain has been benchmarked against other systems.
   the browser cache in RAM.
 - **Faster app launches:** learns which apps you use and loads them into spare RAM after login.
 - **mimalloc:** a faster memory allocator for programs, in place of musl's own. Can be turned off in Settings.
-- **Kernel:** BORE and LAVD schedulers, full preemption.
+- **Kernel:** BORE scheduler, full preemption.
+- **Tuned for this PC:** setup looks at the hardware and offers what fits: SSD or hard disk settings, no NVIDIA services without an
+  NVIDIA card, no battery saving on a desktop. In another PC it goes back to automatic. By hand: `nival-optimize`.
 - **Network:** BBR congestion control and TCP Fast Open.
 
 These are settings chosen for responsiveness. They have not been benchmarked one by one.
@@ -54,12 +57,13 @@ An optional app, off until you turn it on.
 - **Software:** shows which game tools and graphics drivers are installed.
 - **RAM:** XMP/EXPO can only be set in the BIOS; the app explains how.
 
-**NVIDIA cards** use the open driver (nouveau and NVK), not NVIDIA's own, which does not run on musl.
-Expect lower frame rates, especially on GTX 10-series and older. Not tested on NVIDIA hardware.
+**NVIDIA cards:** RTX and GTX 16 series use NVIDIA's own driver in games started from Flatpak apps such as Steam. Older cards use the
+open driver (nouveau and NVK) and are much slower. Tried on an RTX 4050 Laptop. AMD and Intel cards use Mesa; separate Radeon and
+Arc cards have not been tried yet.
 
 **Use at your own risk.** More power means more heat and wear. It needs the charger or at least 30% battery, switches the CPU
 and graphics boost off near the chip's heat limit or below 30% battery, and resets on restart. No safeguard
-covers every PC. Tried on one Intel laptop; other hardware is covered only by simulated tests.
+covers every PC. Tried on two laptops; other hardware is covered only by simulated tests.
 
 ## Layout
 
@@ -69,10 +73,18 @@ covers every PC. Tried on one Intel laptop; other hardware is covered only by si
 | `home/` | Per-user programs and settings (Files, lock screen, config) |
 | `system/` | System-wide scripts, services and udev rules |
 | `setup/` | Installer and first-boot screens |
-| `iso/` | ISO builder and live boot script |
+| `optimize/` | Fits an installed Nival to the PC it is on |
+| `iso/` | ISO builder, live boot script and tests in virtual PCs |
+| `arm64/` | Builds the arm64 ISO (UEFI computers, Raspberry Pi 4 and 5) from the PC one |
+| `desk/`, `greeter/`, `cores/`, `gpumem/` | Small C programs: desktop, power modes and fans, login screen, game cores, NVIDIA memory speed |
+| `fast/`, `malloc/`, `bash/`, `python/`, `speed/` | Faster builds of common parts |
+| `jwm/` | Patch for the window manager |
+| `bench/` | Benchmarks |
 | `compositor/` | picom with window effects, built with meson and ninja. See its `LICENSE.spdx` |
 
 ## Status
+
+The arm64 ISO was tested in emulators (UEFI computer, Raspberry Pi 4). It has not run on a real Pi 5 yet, and has no Steam.
 
 This is a snapshot of a working system, not yet a from-scratch build. `iso/make-iso.sh` copies the
 machine it runs on and expects the layout of that machine (for example `~/nival-src`), so it needs
