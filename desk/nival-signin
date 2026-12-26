@@ -1,0 +1,13 @@
+#!/bin/sh
+# Does this network want you to sign in first (hotels, cafes, schools)? Opens the sign-in window if so.
+# nival-desk runs it when the network changes and now and then.   Exit 0: online, 1: not (yet)
+code() { curl -s -m 4 -o /dev/null -w '%{http_code}' "$1"; }
+case $(curl -s -m 4 http://ping.archlinux.org/nm-check.txt) in *"NetworkManager is online"*) exit 0 ;; esac
+a=$(code http://connectivitycheck.gstatic.com/generate_204); [ "$a" = 204 ] && exit 0
+page=$(curl -s -m 4 http://captive.apple.com); case $page in *Success*) exit 0 ;; esac
+[ "$(code https://connectivitycheck.gstatic.com/generate_204)" = 204 ] && exit 0        # secure sites reachable: online
+# nothing reached the real internet. If something still answered, it is a sign-in page in the way; ask once per network
+[ -n "$page" ] || case $a in 200|301|302|303|307|308) ;; *) exit 1 ;; esac
+F="${XDG_RUNTIME_DIR:-/tmp}/nival-signin.asked"; net=$(ip route | awk '/^default/ { print $3; exit }')
+[ "$net" = "$(cat "$F" 2>/dev/null)" ] && exit 1
+echo "$net" > "$F"; /usr/lib/nival/bin/portal; exit 1

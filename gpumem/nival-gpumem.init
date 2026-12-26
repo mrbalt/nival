@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Full memory speed for the NVIDIA card while something 3D runs"
+command=/usr/lib/nival/bin/nival-gpumem
+command_background=yes
+pidfile=/run/nival-gpumem.pid
+depend() { after nival-nvidia nival-nvidia-boost; }
+start_pre() { [ -d /proc/driver/nvidia ] && [ -x /usr/bin/nvidia-smi ] || { ewarn "NVIDIA's driver is not running"; return 1; }; }
