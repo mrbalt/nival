@@ -4,11 +4,19 @@ A light Alpine Linux (musl) desktop: jwm, a glass-style dock and apps, window ef
 sand), touch gestures, a graphical installer and first-boot setup. It installs onto a PC's drive.
 The ISO also starts a live session, so you can try it first.
 
+## Which file
+
+| File | For |
+|---|---|
+| `nival.iso` | Regular PCs (UEFI and older BIOS) |
+| `nival-arm64.iso` | arm64 computers with UEFI |
+| `nival-pi.img` | Raspberry Pi 4 and 5: write it to a USB stick or card with Raspberry Pi Imager ("Use custom") |
+
 ## Size
 
 | | |
 |---|---|
-| ISO download | 2.0 GB (arm64: 1.8 GB) |
+| Download | 2.0 GB (arm64 and Raspberry Pi: 1.8 GB) |
 | Installed system | about 3 GB (before your own apps and files) |
 | Memory at idle | about 450 MB |
 
@@ -75,7 +83,7 @@ covers every PC. Tried on two laptops; other hardware is covered only by simulat
 | `setup/` | Installer and first-boot screens |
 | `optimize/` | Fits an installed Nival to the PC it is on |
 | `iso/` | ISO builder, live boot script and tests in virtual PCs |
-| `arm64/` | Builds the arm64 ISO (UEFI computers, Raspberry Pi 4 and 5) from the PC one |
+| `arm64/` | Builds the arm64 ISO and the Raspberry Pi image from the PC one |
 | `desk/`, `greeter/`, `cores/`, `gpumem/` | Small C programs: desktop, power modes and fans, login screen, game cores, NVIDIA memory speed |
 | `fast/`, `malloc/`, `bash/`, `python/`, `speed/` | Faster builds of common parts |
 | `jwm/` | Patch for the window manager |
@@ -84,7 +92,8 @@ covers every PC. Tried on two laptops; other hardware is covered only by simulat
 
 ## Status
 
-The arm64 ISO was tested in emulators (UEFI computer, Raspberry Pi 4). It has not run on a real Pi 5 yet, and has no Steam.
+The arm64 ISO and the Raspberry Pi image were tested in emulators (UEFI computer, Raspberry Pi 4). An earlier build of the Pi image
+reached the desktop on a real Pi 5 from a USB stick; installing it to a card is not fully tested yet. Neither has Steam.
 
 This is a snapshot of a working system, not yet a from-scratch build. `iso/make-iso.sh` copies the
 machine it runs on and expects the layout of that machine (for example `~/nival-src`), so it needs

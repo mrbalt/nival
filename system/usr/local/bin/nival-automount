@@ -7,6 +7,7 @@ add)
 	[ -b "$dev" ] || exit 0
 	# one mount at a time, so two plug-in events for the same stick cannot both mount it
 	exec 9>/run/nival-automount.lock; flock 9
+	[ -e /run/nival-installing ] && exit 0        # setup is working on a drive
 	grep -q "^$dev " /proc/mounts && exit 0
 	fs=$(blkid -o value -s TYPE "$dev" 2>/dev/null) || exit 0
 	[ -n "$fs" ] || exit 0
@@ -30,7 +31,7 @@ add)
 	mkdir -p "$dir" || exit 1
 	if ! mount -t "$type" -o "$opt" "$dev" "$dir"; then rmdir "$dir"; exit 1; fi
 	# ext and friends are root-owned on a fresh stick: hand the top folder to the user so Files can write
-	case $fs in ext*|btrfs|xfs|f2fs) [ "$(stat -c %u "$dir")" = 0 ] && chown "$uid:$gid" "$dir" ;; esac
+	case $fs in ext*|btrfs|xfs|f2fs) [ "$(stat -c %u "$dir")" = 0 ] && [ ! -d "$dir/etc" ] && [ ! -d "$dir/usr" ] && chown "$uid:$gid" "$dir" ;; esac
 	;;
 remove)
 	dev=/dev/${2#/dev/}

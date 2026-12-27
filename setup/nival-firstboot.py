@@ -88,24 +88,58 @@ def online():
     try: urllib.request.urlopen("https://flathub.org", timeout=4); return True
     except Exception: return False
 
+def show_pointer(win):
+    d = Gdk.Display.get_default()
+    c = Gdk.Cursor.new_from_name(d, "left_ptr") or Gdk.Cursor.new_from_name(d, "default") or Gdk.Cursor.new_for_display(d, Gdk.CursorType.LEFT_PTR)
+    for w in (Gdk.Screen.get_default().get_root_window(), win):
+        if w and c: w.set_cursor(c)
+    d.flush()
+
+# small screens (a Pi's 800x480 display, old netbooks): the card fills the screen, pages scroll, the buttons always stay in view
+SMALL_CSS = b""".card { padding: 12px 20px; border-radius: 18px; } .title { font-size: 21px; } row { padding: 5px 6px; }
+button.primary, button.flat-btn { padding: 6px 20px; }"""
+def small_screen():
+    s = Gdk.Screen.get_default(); return s.get_width() < 1024 or s.get_height() < 768
+
+def fit_small(card, stack):
+    prov = Gtk.CssProvider(); prov.load_from_data(SMALL_CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 2)
+    card.set_size_request(-1, -1); card.set_halign(Gtk.Align.FILL); card.set_valign(Gtk.Align.FILL)
+    for m in (card.set_margin_top, card.set_margin_bottom, card.set_margin_start, card.set_margin_end): m(8)
+    stack.set_vhomogeneous(False); stack.set_hhomogeneous(False); stack.set_margin_end(10)
+    s = Gtk.ScrolledWindow(); s.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC); s.set_overlay_scrolling(False); s.add(stack)
+    stack.connect("notify::visible-child", lambda *a: s.get_vadjustment().set_value(0))      # every page starts at its top
+    return s
+
+class Background(Gtk.DrawingArea):
+    """The picture behind everything. It never asks for a size of its own: a picture as big as the screen would not let the window
+    shrink to what is left beside the title bar, and then nothing is drawn at all."""
+    def __init__(self): super().__init__(); self.pb = None; self.connect("draw", self.paint)
+    def set_from_pixbuf(self, pb): self.pb = pb; self.queue_draw()
+    def paint(self, w, cr):
+        if self.pb: Gdk.cairo_set_source_pixbuf(cr, self.pb, 0, 0); cr.paint()
+        return False
+
 class Setup(Gtk.Window):
     def __init__(self):
         super().__init__(title="Welcome to Nival")
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         self.data = {"accent": "#000000", "apps": set(), "autologin": False}
-        if TEST: self.set_default_size(1280, 760)
+        if TEST and not small_screen(): self.set_default_size(1280, 760)
         else: s = Gdk.Screen.get_default(); self.set_size_request(s.get_width(), s.get_height()); self.move(0, 0); self.fullscreen()  # no window manager here
         self.connect("destroy", Gtk.main_quit)
+        # nothing else runs here, and X hides the pointer until some program asks for one
+        self.connect("realize", lambda w: show_pointer(w.get_window()))
 
         overlay = Gtk.Overlay(); self.add(overlay)
-        self.bg = Gtk.Image(); overlay.add(self.bg)
+        self.bg = Background(); overlay.add(self.bg)
         self.connect("size-allocate", self.paint_bg)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=220)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0); card.get_style_context().add_class("card")
         card.set_halign(Gtk.Align.CENTER); card.set_valign(Gtk.Align.CENTER); card.set_size_request(640, 520)
-        card.pack_start(self.stack, True, True, 0)
-        nav = Gtk.Box(spacing=8); nav.set_margin_top(18)
+        card.pack_start(fit_small(card, self.stack) if small_screen() else self.stack, True, True, 0)
+        nav = Gtk.Box(spacing=8); nav.set_margin_top(8 if small_screen() else 18)
         self.back = Gtk.Button(label="Back"); self.back.get_style_context().add_class("flat-btn"); self.back.connect("clicked", self.go_back)
         self.next = Gtk.Button(label="Continue"); self.next.get_style_context().add_class("primary"); self.next.connect("clicked", self.go_next)
         nav.pack_start(self.back, False, False, 0); nav.pack_end(self.next, False, False, 0)
@@ -178,7 +212,7 @@ class Setup(Gtk.Window):
     def page_welcome(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         try:
-            logo = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f"{SHARE}/logo-white.png", 96, 96, True))
+            logo = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f"{SHARE}/logo-white.png", *((56, 56) if small_screen() else (96, 96)), True))
             box.pack_start(logo, False, False, 6)
         except GLib.Error: pass
         t = Gtk.Label(label="Welcome to Nival"); t.get_style_context().add_class("title")

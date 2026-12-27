@@ -25,7 +25,7 @@ feh --no-fehbg --bg-fill "$w"
 # wait only as long as an old compositor takes to leave
 pkill -x picom && for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x picom >/dev/null || break; sleep 0.05; done
 PC="$HOME/.config/modern/picom.conf"
-if grep -q "^lite" /run/nival-perf 2>/dev/null; then "/usr/lib/nival/bin/picom-lite" && PC="$HOME/.config/modern/picom-lite.conf"; fi
+if grep -q "^lite" /run/nival-perf 2>/dev/null || ! ls /dev/dri/renderD* >/dev/null 2>&1; then "/usr/lib/nival/bin/picom-lite" && PC="$HOME/.config/modern/picom-lite.conf"; fi
 picom --config "$PC" >/dev/null 2>&1 &
 pkill -f "xinput test-xi2"
 pkill -f super-tap

@@ -24,6 +24,7 @@ SHARE = "/usr/share/nival"
 BG = "/usr/share/backgrounds/nival-login.png"
 SRC = "/run/nival/sfs"          # the read-only system image, mounted by the live boot
 TGT = "/mnt/nival-target"
+BUSY = "/run/nival-installing"     # nival-automount opens nothing while this exists
 ARM = os.uname().machine == "aarch64"
 def _model():
     try: return open("/proc/device-tree/model", errors="replace").read().strip("\0\n ")
@@ -325,6 +326,15 @@ def other_systems(esp_dir):
 
 # ---------------------------------------------------------------- the install itself
 def install(lay, opts, status):
+    """Keeps drives from being opened by themselves (nival-automount) while the chosen one is changed, then does the work."""
+    try: open(BUSY, "w").close()
+    except OSError: pass
+    try: return do_install(lay, opts, status)
+    finally:
+        try: os.remove(BUSY)
+        except OSError: pass
+
+def do_install(lay, opts, status):
     """opts: swap (GB of swap file), wait (boot menu seconds). Returns a list of notes for the last page."""
     notes = []
     dev = lay.dev
@@ -340,7 +350,10 @@ def install(lay, opts, status):
     apply_table(lay, sh)
     sh(f"partprobe {dev} 2>/dev/null; udevadm settle 2>/dev/null; mdev -s 2>/dev/null; sleep 2; true")
     for p in (root, efi, home, swap):
-        if p: sh(f"test -b {path(p)}")
+        if not p: continue
+        sh(f"test -b {path(p)}")
+        # a drive that was being opened just as setup began
+        if not TEST and (p["use"] == "swap" or p.get("format")): sh(f"for m in $(lsblk -nlo MOUNTPOINT {path(p)}); do umount $m || umount -l $m; done; true")
 
     if any("old_size" in p and p["fs"] == "ntfs" for p in lay.parts):
         notes.append("Windows will check its drive the next time it starts. Let it finish.")
@@ -494,32 +507,61 @@ def combo(items, active):
     for key, text in items: c.append(str(key), text)
     c.set_active_id(str(active)); return c
 
+# small screens (a Pi's 800x480 display, old netbooks): the card fills the screen, pages scroll, the buttons always stay in view
+SMALL_CSS = b""".card { padding: 12px 20px; border-radius: 18px; } .title { font-size: 21px; } row { padding: 5px 6px; }
+button.primary, button.flat-btn { padding: 6px 20px; }"""
+def small_screen():
+    s = Gdk.Screen.get_default(); return s.get_width() < 1024 or s.get_height() < 768
+
+def fit_small(card, stack):
+    prov = Gtk.CssProvider(); prov.load_from_data(SMALL_CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 2)
+    card.set_size_request(-1, -1); card.set_halign(Gtk.Align.FILL); card.set_valign(Gtk.Align.FILL)
+    for m in (card.set_margin_top, card.set_margin_bottom, card.set_margin_start, card.set_margin_end): m(8)
+    stack.set_vhomogeneous(False); stack.set_hhomogeneous(False); stack.set_margin_end(10)
+    s = Gtk.ScrolledWindow(); s.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC); s.set_overlay_scrolling(False); s.add(stack)
+    stack.connect("notify::visible-child", lambda *a: s.get_vadjustment().set_value(0))      # every page starts at its top
+    return s
+
+class Background(Gtk.DrawingArea):
+    """The picture behind everything. It never asks for a size of its own: a picture as big as the screen would not let the window
+    shrink to what is left beside the title bar, and then nothing is drawn at all."""
+    def __init__(self): super().__init__(); self.pb = None; self.connect("draw", self.paint)
+    def set_from_pixbuf(self, pb): self.pb = pb; self.queue_draw()
+    def paint(self, w, cr):
+        if self.pb: Gdk.cairo_set_source_pixbuf(cr, self.pb, 0, 0); cr.paint()
+        return False
+
 class Installer(Gtk.Window):
     def __init__(self):
         super().__init__(title="Install Nival")
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
-        self.set_default_size(1100, 720); self.set_position(Gtk.WindowPosition.CENTER)
+        if small_screen(): s = Gdk.Screen.get_default(); self.set_default_size(s.get_width(), s.get_height()); self.maximize()
+        else: self.set_default_size(1100, 720); self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("delete-event", lambda *a: self.busy)   # can't close while installing
         self.connect("destroy", Gtk.main_quit)
         self.busy = False
         self.disks, self.disk, self.lay, self.mode, self.notes = [], None, None, "erase", []
 
         overlay = Gtk.Overlay(); self.add(overlay)
-        self.bg = Gtk.Image(); overlay.add(self.bg); self.connect("size-allocate", self.paint_bg)
+        self.bg = Background(); overlay.add(self.bg); self.connect("size-allocate", self.paint_bg)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); card.get_style_context().add_class("card")
         card.set_halign(Gtk.Align.CENTER); card.set_valign(Gtk.Align.CENTER); card.set_size_request(700, 500)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=220)
-        card.pack_start(self.stack, True, True, 0)
+        card.pack_start(fit_small(card, self.stack) if small_screen() else self.stack, True, True, 0)
         self.err = label("", "warn"); card.pack_start(self.err, False, False, 0)
-        nav = Gtk.Box(spacing=8); nav.set_margin_top(12)
+        nav = Gtk.Box(spacing=8); nav.set_margin_top(8 if small_screen() else 12)
         self.back = button("Back", self.go_back); self.next = button("Continue", self.go_next, "primary")
         nav.pack_start(self.back, False, False, 0); nav.pack_end(self.next, False, False, 0)
         card.pack_end(nav, False, False, 0); overlay.add_overlay(card)
 
         for name in ("welcome", "network", "region", "style", "disk", "mode", "parts", "options", "tune", "confirm", "work", "done"):
             self.stack.add_named(getattr(self, "p_" + name)(), name)
-        self.page = next((a[7:] for a in sys.argv if TEST and a.startswith("--page=")), "welcome"); self.show_page()
+        self.page = next((a[7:] for a in sys.argv if TEST and a.startswith("--page=")), "welcome")
+        if TEST and self.page not in ("welcome", "network", "region", "style", "disk"):      # as if the first drive had been picked
+            self.disk = disks()[0]; self.lay = Layout(self.disk); plan_erase(self.lay, False)
+        self.show_page()
 
     def paint_bg(self, w, a):
         if getattr(self, "_bs", None) == (a.width, a.height): return

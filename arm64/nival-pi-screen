@@ -1,0 +1,15 @@
+#!/bin/sh
+# Raspberry Pi: picks the device the desktop is shown on, before the login screen starts.
+# HDMI (vc4) when something is plugged in there; otherwise a screen on the ribbon cable (DSI), which is a device of its own on a Pi 5.
+SYS=${SYS:-/sys/class/drm}; X=${X:-/etc/X11/xorg.conf.d}
+grep -aq 'Raspberry Pi' "${MODEL:-/proc/device-tree/model}" 2>/dev/null || exit 0
+on() { for s in "$SYS"/card*-$1-*/status; do [ "$(cat "$s" 2>/dev/null)" = connected ] && { c=${s%/status}; c=${c##*/}; echo "${c%%-*}"; return 0; }; done; return 1; }
+t=0; until on HDMI-A >/dev/null || on DSI >/dev/null || [ $t -ge ${WAIT:-6} ]; do sleep 1; t=$((t + 1)); done
+rm -f "$X/21-nival-pi-ribbon.conf"
+if ! on HDMI-A >/dev/null && c=$(on DSI); then
+    rm -f "$X/20-nival-pi.conf"
+    printf 'Section "Device"\n\tIdentifier "Raspberry Pi ribbon screen"\n\tDriver "modesetting"\n\tOption "kmsdev" "/dev/dri/%s"\nEndSection\n' "$c" > "$X/21-nival-pi-ribbon.conf"
+else
+    printf 'Section "OutputClass"\n\tIdentifier "Raspberry Pi screen"\n\tMatchDriver "vc4"\n\tDriver "modesetting"\n\tOption "PrimaryGPU" "true"\nEndSection\n' > "$X/20-nival-pi.conf"
+fi
+exit 0

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests nival.iso in virtual PCs, all in memory:  test-pc.sh live|install|start  WORKFOLDER [ISO]
+# Tests nival.iso in virtual PCs, all in memory:  test-pc.sh live|small|install|start  WORKFOLDER [ISO]
 set -u; H=$(cd "$(dirname "$0")" && pwd); D=$2; ISO=${3:-$HOME/Downloads/nival.iso}; mkdir -p "$D"; cd "$D" || exit 1
 Q="qemu-system-x86_64 -enable-kvm -cpu host -vga std -display none -nic none"
 make_init() {   # the live start, plus an install without questions
@@ -30,6 +30,12 @@ live)   # through the ISO's own boot menu, new and old style
     timeout 75 $Q -m 2300 -smp 4 -cdrom "$ISO" -monitor unix:$D/b,server,nowait > b.log 2>&1 &
     sleep 62; for v in u b; do python3 -I "$H/hmp.py" $D/$v "screendump $D/$v.ppm" >/dev/null; done; wait
     ffmpeg -loglevel error -y -i u.ppm -i b.ppm -filter_complex "[0]scale=800:600[a];[1]scale=800:600[b];[a][b]hstack" live.png; ls -la live.png ;;
+small)  # setup on small and normal screens without a graphics chip: every window must show its page
+    L="800x480:2000 800x600:3300 1280x800:3300 1920x1080:2000"
+    for q in $L; do r=${q%:*}; timeout 75 qemu-system-x86_64 -enable-kvm -cpu host -vga none -device VGA,edid=on,xres=${r%x*},yres=${r#*x} -display none -nic none -m ${q#*:} -smp 4 \
+        -bios /usr/share/OVMF/OVMF.fd -cdrom "$ISO" -monitor unix:$D/z$r,server,nowait > z$r.log 2>&1 & done
+    sleep 56; for q in $L; do python3 -I "$H/hmp.py" $D/z${q%:*} "screendump $D/z${q%:*}.ppm" >/dev/null; done; wait
+    ffmpeg -loglevel error -y $(for q in $L; do echo "-i z${q%:*}.ppm"; done) -filter_complex "[0]scale=640:400[a];[1]scale=640:400[b];[2]scale=640:400[c];[3]scale=640:400[d];[a][b]hstack[x];[c][d]hstack[y];[x][y]vstack" small.png; ls -la small.png ;;
 install) # the real installer code, on an empty 20 GB disk
     xorriso -osirrox on -indev "$ISO" -extract /boot/vmlinuz vmlinuz -extract /boot/initramfs initramfs >/dev/null 2>&1; chmod u+w vmlinuz initramfs
     make_init

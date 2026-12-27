@@ -19,7 +19,11 @@ def changed(p, z):
     if not z or not z.startswith("Q1"): return False
     try: return hashlib.sha1(open(p, "rb").read()).digest() != base64.b64decode(z[2:])
     except OSError: return False
-elf, n, configs = [], 0, []
+def ids(p):
+    try: return {l.split(":")[0]: int(l.split(":")[2]) for l in open(p) if l.count(":") >= 3}
+    except OSError: return {}
+before = {k: ids(f"{DST}/etc/{k}") for k in ("passwd", "group")}      # the numbers the packages were unpacked with
+elf, n, configs, mine = [], 0, [], set()
 for root, dirs, files in os.walk(SRC):
     rel = os.path.relpath(root, SRC); rel = "" if rel == "." else rel + "/"
     if any((rel).startswith(s) for s in SKIP): dirs[:] = []; continue
@@ -45,6 +49,22 @@ for root, dirs, files in os.walk(SRC):
         st = os.lstat(s)
         if os.path.islink(s): os.symlink(os.readlink(s), t)
         else: shutil.copyfile(s, t); os.chmod(t, stat.S_IMODE(st.st_mode))
-        os.lchown(t, st.st_uid, st.st_gid); n += 1
+        os.lchown(t, st.st_uid, st.st_gid); n += 1; mine.add(t)
+# the accounts now come from the PC system, where the same names have other numbers: move the packages' files along
+move = {}
+for k in before:
+    now = ids(f"{DST}/etc/{k}"); move[k] = {i: now[x] for x, i in before[k].items() if x in now and now[x] != i}
+fixed = []
+for root, dirs, files in os.walk(DST):
+    for name in dirs + files:
+        t = os.path.join(root, name)
+        if t in mine: continue
+        st = os.lstat(t); u = move["passwd"].get(st.st_uid, st.st_uid); g = move["group"].get(st.st_gid, st.st_gid)
+        if (u, g) == (st.st_uid, st.st_gid) or (os.path.isdir(t) and not os.path.islink(t) and os.path.lexists(os.path.join(SRC, os.path.relpath(t, DST))) and
+                                                (lambda q: (q.st_uid, q.st_gid) == (st.st_uid, st.st_gid))(os.lstat(os.path.join(SRC, os.path.relpath(t, DST))))): continue
+        os.lchown(t, u, g)
+        if not os.path.islink(t): os.chmod(t, stat.S_IMODE(st.st_mode))      # changing the owner drops the setuid bit
+        fixed.append(os.path.relpath(t, DST))
+print("owners corrected:", len(fixed), " ".join(fixed[:20]))
 open(DST + "/../elf", "w").write("\n".join(elf) + "\n")
 print(n, "own files copied,", len(configs), "changed settings:", " ".join(configs)); print("to rebuild:", len(elf)); print("\n".join(elf))

@@ -38,6 +38,16 @@ disable_overscan=1
 max_framebuffers=2
 X
 
+# which screen the desktop uses on a Pi, before the first-start setup and the login screen
+install -m 755 "$(dirname "$0")/nival-pi-screen" "$R/usr/sbin/nival-pi-screen"
+grep -q nival-pi-screen "$R/etc/conf.d/lightdm" 2>/dev/null || echo 'if [ "$RC_CMD" = start ] && [ -x /usr/sbin/nival-pi-screen ]; then /usr/sbin/nival-pi-screen || true; fi   # Nival: which screen on a Raspberry Pi' >> "$R/etc/conf.d/lightdm"
+grep -q nival-pi-screen "$R/etc/init.d/nival-firstboot" || sed -i 's|^\t# its own X server|\t[ ! -x /usr/sbin/nival-pi-screen ] \|\| /usr/sbin/nival-pi-screen\n&|' "$R/etc/init.d/nival-firstboot"
+grep -q nival-pi-screen "$R/etc/init.d/nival-firstboot" || { echo "nival-firstboot could not be changed, stopping."; exit 1; }
+# these must belong to the right groups, or nothing may use the network, and services do not start
+for c in "polkitd /etc/polkit-1/rules.d" "messagebus /usr/libexec/dbus-daemon-launch-helper" "lightdm /var/lib/lightdm"; do
+    [ "$(stat -c %g "$R${c#* }")" = "$(awk -F: -v g="${c%% *}" '$1 == g { print $3 }' "$R/etc/group")" ] || { echo "wrong group: ${c#* }, stopping."; exit 1; }; done
+[ -u "$R/usr/libexec/dbus-daemon-launch-helper" ] || { echo "the service helper lost its setuid bit, stopping."; exit 1; }
+
 # the plain screen every computer has: this kernel does not load its driver by itself on UEFI computers
 grep -qx simpledrm "$R/etc/modules" || echo simpledrm >> "$R/etc/modules"
 install -D -m 755 /etc/apk/commit_hooks.d/nival-snapshot "$R/etc/apk/commit_hooks.d/nival-snapshot"

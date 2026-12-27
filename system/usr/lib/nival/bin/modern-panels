@@ -21,7 +21,7 @@ feh --no-fehbg --bg-fill "$w"
 sleep 1 # wallpaper
 pkill -x tint2; pkill -x picom; sleep 0.3
 PC="$HOME/.config/modern/picom.conf"
-if grep -q "^lite" /run/nival-perf 2>/dev/null; then "/usr/lib/nival/bin/picom-lite" && PC="$HOME/.config/modern/picom-lite.conf"; fi
+if grep -q "^lite" /run/nival-perf 2>/dev/null || ! ls /dev/dri/renderD* >/dev/null 2>&1; then "/usr/lib/nival/bin/picom-lite" && PC="$HOME/.config/modern/picom-lite.conf"; fi
 picom --config "$PC" >/dev/null 2>&1 &
 sleep 0.5
 pkill -f "xinput test-xi2"

@@ -177,6 +177,8 @@ find "$R/etc/runlevels" -type l | while read -r l; do [ -e "$R$(readlink "$l")" 
 
 echo "== live user and setup screen"
 cp "$SRC/setup/nival-installer.py" "$SRC/setup/nival-firstboot.py" "$R/usr/lib/nival/"
+# newer than on this PC: window effects that also work without a graphics chip
+for f in picom-lite modern-panels; do install -m 755 "$SRC/../nival-repo/system/usr/lib/nival/bin/$f" "$R/usr/lib/nival/bin/$f"; done
 # settings that fit the PC: setup makes them, and every start checks that it is still the same PC
 install -m 755 "$SRC/optimize/nival-optimize" "$R/usr/lib/nival/bin/nival-optimize"; ln -sfn ../lib/nival/bin/nival-optimize "$R/usr/sbin/nival-optimize"
 rm -f "$R/etc/nival/tuned" "$R/etc/nival-storage.conf" "$R/etc/nival-perf.conf"

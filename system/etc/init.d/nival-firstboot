@@ -6,6 +6,7 @@ depend() { need localmount dbus; after networkmanager udev-settle; before lightd
 start() {
 	[ -e /etc/nival/firstboot ] || return 0
 	ebegin "Starting Nival setup"
+	[ ! -x /usr/sbin/nival-pi-screen ] || /usr/sbin/nival-pi-screen
 	# its own X server on the first virtual terminal; returns when setup is finished
 	HOME=/root xinit /usr/bin/python3 -I /usr/lib/nival/nival-firstboot.py -- :0 vt1 -nolisten tcp -keeptty >/var/log/nival-firstboot.log 2>&1
 	[ -e /etc/nival/firstboot ] || rc-update del nival-firstboot default >/dev/null 2>&1
